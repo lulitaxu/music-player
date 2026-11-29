@@ -4,6 +4,7 @@
   arzxsh play <query...>     play the top search result now (mpv)
   arzxsh search <query...>   print search results
   arzxsh download <query...> download the top result for offline
+  arzxsh sync <action>       account sync: signin|signout|push|pull|status|run
 
 Everything talks to the ytmusic-backend on 127.0.0.1:8077. If it
 is not running, it is started from the sibling ytmusic-backend
@@ -284,8 +285,75 @@ def cmd_download(query: str) -> int:
     return 0
 
 
+def cmd_sync(args: list[str]) -> int:
+    from . import sync as sync_mod
+
+    if not args or args[0] not in ("signin", "signout", "push", "pull", "status", "run"):
+        print("usage: arzxsh sync signin|signout|push|pull|status|run", file=sys.stderr)
+        return 2
+    action = args[0]
+    try:
+        if action == "signin":
+            if sync_mod.get_config() is None:
+                print("Sync is not set up yet. Set ARZXSH_SUPABASE_URL and "
+                      "ARZXSH_SUPABASE_ANON_KEY first (see sync/SETUP.md).",
+                      file=sys.stderr)
+                return 1
+            session = sync_mod.signin()
+            print(f"Signed in as {session.get('email') or 'your Google account'}.")
+            return 0
+        if action == "signout":
+            sync_mod.signout()
+            print("Signed out. Your local music data was kept.")
+            return 0
+        if action == "status":
+            info = sync_mod.status()
+            if not info["configured"]:
+                print("Sync: not set up (ARZXSH_SUPABASE_URL / ARZXSH_SUPABASE_ANON_KEY unset).")
+                return 0
+            if not info["signed_in"]:
+                print("Sync: signed out. Run: arzxsh sync signin")
+                return 0
+            print(f"Sync: signed in as {info.get('email') or info.get('user_id')}")
+            print(f"Last sync: {info.get('last_sync') or 'never'}")
+            pending = info.get("pending") or {}
+            total = sum(pending.values()) if pending else 0
+            print(f"Pending changes: {total}")
+            for table, count in pending.items():
+                if count:
+                    print(f"  {table}: {count}")
+            return 0
+        engine_result = None
+        if action == "pull":
+            engine_result = sync_mod.pull()
+            counts = engine_result.get("pulled", {})
+            print(f"Pulled: {sum(counts.values())} change(s) applied.")
+        elif action == "push":
+            engine_result = sync_mod.push()
+            counts = engine_result.get("pushed", {})
+            print(f"Pushed: {sum(counts.values())} change(s).")
+            for note in engine_result.get("notes", []):
+                print(note)
+        elif action == "run":
+            engine_result = sync_mod.run()
+            pulled = engine_result["pulled"].get("pulled", {})
+            pushed = engine_result["pushed"].get("pushed", {})
+            print(f"Sync done. Pulled {sum(pulled.values())}, pushed {sum(pushed.values())}.")
+            for note in engine_result["pushed"].get("notes", []):
+                print(note)
+        return 0
+    except sync_mod.SyncError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("Cancelled.", file=sys.stderr)
+        return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "sync":
+        return cmd_sync(argv[1:])
     if argv and argv[0] in ("play", "search", "download"):
         if len(argv) < 2:
             print(f"usage: arzxsh {argv[0]} <query>", file=sys.stderr)
