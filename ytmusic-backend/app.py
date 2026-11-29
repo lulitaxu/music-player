@@ -149,7 +149,9 @@ async def _guard(request: Request, call_next):
         return JSONResponse({"detail": "rate limit exceeded"}, status_code=429)
     if _API_TOKEN:
         needs_token = request.method in ("POST", "PUT", "PATCH", "DELETE") \
-            or request.url.path == "/local"
+            or request.url.path == "/local" \
+            or (request.url.path.startswith("/sync/")
+                and request.url.path != "/sync/auth/callback")
         if needs_token and not hmac.compare_digest(
                 request.headers.get("x-arzxsh-token", ""), _API_TOKEN):
             return JSONResponse({"detail": "missing or bad token"}, status_code=403)
@@ -1713,6 +1715,91 @@ def analyze(source: str = "ytmusic", id: str = ""):
         store_map[key] = result
         _analysis_save()
         return result
+
+
+try:
+    import sync as _sync
+except Exception:
+    _sync = None
+
+if _sync is not None:
+    _sync_client = _sync.SupabaseClient(_sync.Config.from_env(), _sync.SessionStore())
+    _sync_engine = _sync.SyncEngine(_sync_client, _sync.MirrorStore())
+else:
+    _sync_client = None
+    _sync_engine = None
+
+
+@app.get("/sync/status")
+def sync_status():
+    if _sync is None:
+        return {"enabled": False, "signed_in": False, "email": None, "last_sync": None}
+    return _sync.status()
+
+
+@app.get("/sync/auth/start")
+def sync_auth_start():
+    if _sync_client is None:
+        raise HTTPException(400, "Account sync is not set up on this device yet.")
+    try:
+        return {"url": _sync_client.start_auth()}
+    except _sync.SyncError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/sync/auth/callback")
+def sync_auth_callback(code: str = "", state: str = ""):
+    import html as _html
+
+    from fastapi.responses import HTMLResponse
+
+    if _sync_client is None:
+        return HTMLResponse(
+            "<html><body><p>Account sync is not set up on this device yet.</p></body></html>",
+            status_code=400)
+    try:
+        _sync_client.finish_auth(code, state)
+    except _sync.SyncError as e:
+        return HTMLResponse(
+            f"<html><body><p>{_html.escape(str(e))}</p></body></html>",
+            status_code=400)
+    return HTMLResponse(
+        "<html><body><p>Signed in. You can close this tab and return to the app.</p></body></html>")
+
+
+@app.post("/sync/run")
+async def sync_run(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    state = body.get("state")
+    if not isinstance(state, dict):
+        state = {}
+    if _sync_engine is None or not _sync_client.config.enabled or not _sync_client.signed_in():
+        return {"state": state, "last_sync": None,
+                "enabled": bool(_sync_client and _sync_client.config.enabled),
+                "signed_in": False}
+    try:
+        scan = cached("local:scan", 20,
+                      lambda: {"dir": str(_MUSIC_DIR), "tracks": _scan_local()})
+        library = [t for t in scan.get("tracks", []) if t.get("source") == "local"]
+    except Exception:
+        library = []
+    try:
+        merged, stamp = _sync_engine.run_sync(state, library_tracks=library)
+    except _sync.SyncError as e:
+        raise HTTPException(400, str(e))
+    return {"state": merged, "last_sync": stamp, "enabled": True, "signed_in": True}
+
+
+@app.post("/sync/signout")
+def sync_signout():
+    if _sync is not None:
+        _sync.sign_out()
+    return {"ok": True}
 
 
 # --- Linux web app (static frontend, same origin) ------------------------------

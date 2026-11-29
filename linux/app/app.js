@@ -124,6 +124,7 @@ function setNpAccent(value) {
 }
 function saveSettings() {
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch {}
+  scheduleSync();
 }
 function applySettings(save = true) {
   if (save) saveSettings();
@@ -175,6 +176,193 @@ function applySettings(save = true) {
   }
   if (typeof wakeMotionLoop === "function") wakeMotionLoop(350);
 }
+let syncTimer = null;
+let syncBusy = false;
+let syncApplying = false;
+let syncSignInPending = false;
+function scheduleSync() {
+  if (syncApplying) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => { runSyncNow(false).catch(() => {}); }, 5000);
+}
+function buildSyncState() {
+  return {
+    playlists: playlists,
+    likes: likes,
+    settings: { ...settings },
+    pinned: pinnedIds(),
+    positions: [],
+  };
+}
+function applySyncState(state) {
+  if (!state || typeof state !== "object") return;
+  syncApplying = true;
+  try {
+    if (Array.isArray(state.playlists)) {
+      playlists = state.playlists;
+      store.set("arzxsh.playlists", playlists);
+    }
+    if (Array.isArray(state.likes)) {
+      likes = state.likes;
+      store.set("arzxsh.likes", likes);
+    }
+    if (Array.isArray(state.pinned)) store.set("arzxsh.pinnedPlaylists", state.pinned);
+    if (state.settings && typeof state.settings === "object") {
+      ["name", "theme", "accentMode", "customAccent", "vizStyle", "motion", "crossfade", "animatedArt"].forEach((k) => {
+        if (state.settings[k] !== undefined) settings[k] = state.settings[k];
+      });
+      try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch {}
+      applySettings(false);
+    }
+  } finally {
+    syncApplying = false;
+  }
+  renderSidePlaylists();
+  refreshLikeUi();
+  const r = routes[routeIdx];
+  if (r && ["liked", "playlist", "library", "home"].includes(r.type)) navigate(r, true);
+}
+async function runSyncNow(manual) {
+  if (syncBusy) return null;
+  syncBusy = true;
+  try {
+    await tokenReady;
+    const r = await fetch("/sync/run", {
+      method: "POST",
+      headers: { ...authHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify({ state: buildSyncState() }),
+    });
+    if (!r.ok) {
+      let msg = "Sync did not finish. Please try again.";
+      try {
+        const d = await r.json();
+        if (d && d.detail) msg = d.detail;
+      } catch {}
+      throw new Error(msg);
+    }
+    const d = await r.json();
+    if (d && d.state && d.signed_in) applySyncState(d.state);
+    return d;
+  } catch (e) {
+    if (manual) toast((e && e.message) || "Sync did not finish. Please try again.");
+    throw e;
+  } finally {
+    syncBusy = false;
+  }
+}
+const GOOGLE_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.9-.1-1.5-.3-2.2H12v4.3h6.5c-.1 1.1-.8 2.7-2.4 3.8l3.7 2.9c2.3-2.1 3.7-5.2 3.7-9z"/><path fill="#34A853" d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.7-2.9c-1 .7-2.4 1.2-4.2 1.2-3.2 0-5.9-2.2-6.9-5.1L1.3 17.2C3.3 21.2 7.3 24 12 24z"/><path fill="#FBBC05" d="M5.1 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3L1.3 6.8C.5 8.4 0 10.1 0 12s.5 3.6 1.3 5.2l3.8-2.9z"/><path fill="#EA4335" d="M12 4.7c1.8 0 3 .8 3.7 1.4l3.3-3.2C17.9 1.1 15.2 0 12 0 7.3 0 3.3 2.8 1.3 6.8l3.8 2.9c1-2.9 3.7-5 6.9-5z"/></svg>`;
+async function loadSyncAccount() {
+  const box = $("#syncAccount");
+  if (!box) return;
+  let st = null;
+  try {
+    st = await api("/sync/status");
+  } catch {
+    box.innerHTML = `
+      <div class="setting-row">
+        <div>
+          <div class="setting-name">Account</div>
+          <div class="setting-desc">Could not check your account. Please try again.</div>
+        </div>
+        <button class="chip-btn" id="syncRetry">Retry</button>
+      </div>`;
+    $("#syncRetry").onclick = () => loadSyncAccount();
+    return;
+  }
+  if (!st.enabled) {
+    box.innerHTML = `
+      <div class="setting-row">
+        <div>
+          <div class="setting-name">Account</div>
+          <div class="setting-desc">Account sync is not set up on this device yet. Your playlists, likes and settings stay on this machine.</div>
+        </div>
+      </div>`;
+    return;
+  }
+  if (!st.signed_in) {
+    box.innerHTML = `
+      <div class="setting-row">
+        <div>
+          <div class="setting-name">Account</div>
+          <div class="setting-desc">Sign in to keep your playlists, liked songs and settings in sync across your devices.</div>
+        </div>
+        <button class="chip-btn" id="syncSignIn">${GOOGLE_ICON} Sign in with Google</button>
+      </div>
+      <div class="setting-row hidden" id="syncErrorRow">
+        <div class="setting-desc" id="syncErrorText"></div>
+        <button class="chip-btn" id="syncRetry">Retry</button>
+      </div>`;
+    $("#syncSignIn").onclick = async () => {
+      try {
+        const d = await api("/sync/auth/start");
+        if (d && d.url) {
+          syncSignInPending = true;
+          window.open(d.url, "_blank");
+        }
+      } catch {
+        const row = $("#syncErrorRow");
+        if (row) {
+          row.classList.remove("hidden");
+          $("#syncErrorText").textContent = "Sign-in could not start. Please try again.";
+          $("#syncRetry").onclick = () => loadSyncAccount();
+        }
+      }
+    };
+    return;
+  }
+  const last = st.last_sync ? new Date(st.last_sync).toLocaleString() : "Not synced yet";
+  box.innerHTML = `
+    <div class="setting-row">
+      <div>
+        <div class="setting-name">Account</div>
+        <div class="setting-desc">${esc(st.email || "Signed in")} · Last synced: ${esc(last)}</div>
+      </div>
+      <span>
+        <button class="chip-btn" id="syncNow">Sync now</button>
+        <button class="chip-btn" id="syncOut">Sign out</button>
+      </span>
+    </div>
+    <div class="setting-row hidden" id="syncErrorRow">
+      <div class="setting-desc" id="syncErrorText"></div>
+      <button class="chip-btn" id="syncRetry">Retry</button>
+    </div>`;
+  const showSyncError = (msg) => {
+    const row = $("#syncErrorRow");
+    if (!row) return;
+    row.classList.remove("hidden");
+    $("#syncErrorText").textContent = msg || "Sync did not finish. Please try again.";
+    $("#syncRetry").onclick = () => loadSyncAccount();
+  };
+  $("#syncNow").onclick = async () => {
+    try {
+      await runSyncNow(true);
+      loadSyncAccount();
+    } catch (e) {
+      showSyncError(e && e.message);
+    }
+  };
+  $("#syncOut").onclick = async () => {
+    try {
+      await apiPost("/sync/signout");
+    } catch {
+      showSyncError("Sign-out did not finish. Please try again.");
+      return;
+    }
+    loadSyncAccount();
+  };
+}
+window.addEventListener("focus", async () => {
+  if (!syncSignInPending) return;
+  syncSignInPending = false;
+  try {
+    const st = await api("/sync/status");
+    if (st && st.signed_in) {
+      await runSyncNow(false);
+      const r = routes[routeIdx];
+      if (r && r.type === "settings") renderSettings();
+    }
+  } catch {}
+});
 let likes = store.get("arzxsh.likes", []);           // full track objects
 let recentPlays = store.get("arzxsh.recent", []);    // full track objects
 let searchHistory = store.get("arzxsh.searchHistory", []);
@@ -197,6 +385,7 @@ function toggleLike(track) {
   if (!nowLiked) likes = likes.filter((t) => t.id !== track.id);
   else likes = [track, ...likes.filter((t) => t.id !== track.id)];
   store.set("arzxsh.likes", likes);
+  scheduleSync();
   refreshLikeUi();
   if (nowLiked) popLikeElements(track.id);
 }
@@ -257,7 +446,7 @@ $("#modalInput").addEventListener("keydown", (e) => {
 });
 
 let playlists = store.get("arzxsh.playlists", []);
-function savePlaylists() { store.set("arzxsh.playlists", playlists); renderSidePlaylists(); }
+function savePlaylists() { store.set("arzxsh.playlists", playlists); scheduleSync(); renderSidePlaylists(); }
 function getPlaylist(id) { return playlists.find((p) => p.id === id); }
 async function createPlaylist(name) {
   const n = name || await askName("New Playlist", `My Playlist ${playlists.length + 1}`);
@@ -1249,6 +1438,16 @@ function renderSettings() {
   view.innerHTML = `
     <div class="section-title">Settings</div>
     <div class="settings-panel">
+      <div id="syncAccount">
+        <div class="setting-row">
+          <div>
+            <div class="setting-name">Account</div>
+            <div class="setting-desc">Checking your account…</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="settings-panel">
       <div class="setting-row">
         <div>
           <div class="setting-name">Crossfade</div>
@@ -1391,6 +1590,7 @@ function renderSettings() {
       });
     }
   });
+  loadSyncAccount();
 }
 function renderSideRecent() {
   $("#likedCount").textContent = likes.length ? String(likes.length) : "";
@@ -2841,6 +3041,7 @@ if (bootOverlay) {
   }, 150);
 }
 navigate({ type: "home" }, true);
+runSyncNow(false).catch(() => {});
 if (new URLSearchParams(location.search).has("debug")) {
   window.__arzxsh = { player, decks };
 }
