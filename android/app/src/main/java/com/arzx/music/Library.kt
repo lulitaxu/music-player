@@ -54,6 +54,7 @@ data class Playlist(
     val name: String,
     val createdAt: Long,
     val tracks: List<Track>,
+    val cover: String? = null,
 )
 
 object Playlists {
@@ -94,6 +95,7 @@ object Playlists {
                     o.optLong("createdAt"),
                     List(ta.length()) { j -> trackFromJson(ta.getJSONObject(j)) }
                         .filterNotNull(),
+                    o.optString("cover", null)?.takeIf { it.isNotEmpty() },
                 )
             } catch (_: Exception) {
                 // Skip the bad playlist; the rest stand.
@@ -113,6 +115,7 @@ object Playlists {
                 put("id", p.id)
                 put("name", p.name)
                 put("createdAt", p.createdAt)
+                put("cover", p.cover ?: JSONObject.NULL)
                 val ta = JSONArray()
                 p.tracks.forEach { ta.put(trackToJson(it)) }
                 put("tracks", ta)
@@ -152,7 +155,13 @@ object Playlists {
 
     @Synchronized
     fun delete(ctx: Context, id: String) {
+        PlaylistPins.remove(ctx, id)
         write(ctx, all(ctx).filter { it.id != id })
+    }
+
+    @Synchronized
+    fun setCover(ctx: Context, id: String, cover: String?) {
+        update(ctx, id) { it.copy(cover = cover?.takeIf { c -> c.isNotEmpty() }) }
     }
 
     /** Appends the track unless the playlist already holds it. */
@@ -202,6 +211,43 @@ object Playlists {
         }
     }
 
+}
+
+object PlaylistPins {
+    private const val KEY = "pinned_playlists"
+
+    private fun prefs(ctx: Context) =
+        ctx.getSharedPreferences(LIB_PREFS, Context.MODE_PRIVATE)
+
+    fun ids(ctx: Context): List<String> {
+        val raw = prefs(ctx).getString(KEY, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            List(arr.length()) { arr.getString(it) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun isPinned(ctx: Context, id: String): Boolean = id in ids(ctx)
+
+    fun toggle(ctx: Context, id: String): Boolean {
+        val cur = ids(ctx)
+        val next = if (id in cur) cur - id else cur + id
+        write(ctx, next)
+        return id in next
+    }
+
+    fun remove(ctx: Context, id: String) {
+        val cur = ids(ctx)
+        if (id in cur) write(ctx, cur - id)
+    }
+
+    private fun write(ctx: Context, list: List<String>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(it) }
+        prefs(ctx).edit().putString(KEY, arr.toString()).apply()
+    }
 }
 
 // ------------------------------------------------------------ favorites

@@ -28,6 +28,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.common.AudioAttributes as Media3AudioAttributes
+import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import android.provider.MediaStore
@@ -997,6 +998,10 @@ class MainActivity : Activity() {
     private var shuffleOn = false
     private var repeatMode = 0 // 0 = off, 1 = all, 2 = one
     private var playOrder: List<Int> = emptyList()
+    private var smartBusy = false
+    private val smartPickKeys = HashSet<String>()
+    private var queueItemsRef: MutableList<QueueItem>? = null
+    private var queueTouchHelper: ItemTouchHelper? = null
     /** Built-in EQ (0.6.8): owns the audiofx effects riding the
      *  current player's audio session. Created in onCreate,
      *  synced from refreshPlaybackUi, released in onDestroy. */
@@ -2778,6 +2783,7 @@ class MainActivity : Activity() {
                         layoutParams = lp
                     }
                 )
+                content.addView(moodChipsRow())
                 val picks = homeQuickPicks()
                 if (picks.isNotEmpty()) {
                     content.addView(quickPickGrid(picks))
@@ -2802,6 +2808,15 @@ class MainActivity : Activity() {
                     content.addView(
                         trackCardRow(jumpList, 148, jumpList, showProgress = true)
                     )
+                    any = true
+                }
+                val heavyList = PlayHistory.topTracks(this@MainActivity, 12)
+                    .filter { it.second >= 2 }
+                    .map { it.first }
+                    .filter { shownTracks.add(trackKey(it)) }
+                if (heavyList.size >= 3) {
+                    content.addView(sectionTitle("Heavy rotation"))
+                    content.addView(trackCardRow(heavyList, 148, heavyList))
                     any = true
                 }
                 // Made for tonight (0.6.14): in the night hours,
@@ -2891,7 +2906,9 @@ class MainActivity : Activity() {
                     content.addView(trackCardRow(rest, 132, rest))
                     any = true
                 }
+                val homePinIds = PlaylistPins.ids(this@MainActivity).toHashSet()
                 val myPlaylists = Playlists.all(this@MainActivity)
+                    .sortedByDescending { it.id in homePinIds }
                 if (myPlaylists.isNotEmpty()) {
                     content.addView(sectionTitle("Your playlists"))
                     content.addView(playlistCardRow(myPlaylists))
@@ -2920,6 +2937,33 @@ class MainActivity : Activity() {
      *  Arz?" style), with name-free variants when he hasn't.
      *  The header beginScreen draws carries this in place of
      *  the old "Listen Now" title, avatar at the top-right. */
+    private fun moodChipsRow(): View {
+        val scroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            clipToPadding = false
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(14), 0, dp(2))
+        }
+        val moods = listOf(
+            "Chill" to "chill vibes",
+            "Focus" to "focus beats",
+            "Workout" to "workout hits",
+            "Party" to "party hits",
+            "Romance" to "romantic songs",
+            "Drive" to "road trip songs"
+        )
+        moods.forEach { (chipLabel, query) ->
+            row.addView(modeChip(chipLabel, false) {
+                showSearch()
+                applySearchQuery(query)
+            })
+        }
+        scroll.addView(row)
+        return scroll
+    }
+
     private fun greetingTitle(): String {
         val cal = java.util.Calendar.getInstance()
         val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
@@ -3425,7 +3469,13 @@ class MainActivity : Activity() {
             val frame = FrameLayout(this)
             roundedClip(frame, 10)
             val mosaicTracks = p.tracks.take(4)
-            if (mosaicTracks.isEmpty()) {
+            if (p.cover != null) {
+                val img = ImageView(this@MainActivity).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                }
+                ArtworkLoader.load(p.cover, img)
+                frame.addView(img, FrameLayout.LayoutParams(-1, -1))
+            } else if (mosaicTracks.isEmpty()) {
                 frame.addView(
                     icon(R.drawable.ic_library, white50).apply {
                         setPadding(dp(16), dp(16), dp(16), dp(16))
@@ -7261,6 +7311,7 @@ class MainActivity : Activity() {
         clearPlaybackError()
         refreshPlaybackUi()
         val token = ++playToken
+        maybeSmartTopUp(track)
         // The outgoing player must never fire completion/error into
         // the NEW track's session (it would advance the queue or
         // print a stale error). Retire it up front (every callback
@@ -8837,6 +8888,59 @@ class MainActivity : Activity() {
         rebuildOrder()
         refreshTransportStates()
         Toast.makeText(this, if (shuffleOn) "Shuffle on" else "Shuffle off", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun smartShuffleOn(): Boolean =
+        getPreferences(MODE_PRIVATE).getBoolean("smart_shuffle", false)
+
+    private fun toggleSmartShuffle() {
+        val on = !smartShuffleOn()
+        getPreferences(MODE_PRIVATE).edit().putBoolean("smart_shuffle", on).apply()
+        Toast.makeText(
+            this,
+            if (on) "Smart Shuffle on: similar songs slip into your queue" else "Smart Shuffle off",
+            Toast.LENGTH_SHORT
+        ).show()
+        if (on) current?.let { maybeSmartTopUp(it) }
+    }
+
+    private fun maybeSmartTopUp(seed: Track) {
+        if (!smartShuffleOn() || smartBusy) return
+        if (seed.source != SOURCE_YOUTUBE) return
+        val pos = currentOrderPos()
+        if (pos < 0) return
+        if (playOrder.size - pos - 1 >= 2) return
+        smartBusy = true
+        val token = playToken
+        playerExecutor.execute {
+            var list: List<Track> = emptyList()
+            try {
+                list = YtmApi.radio(seed.id, 24)
+            } catch (_: Throwable) {
+            }
+            runOnUiThread {
+                smartBusy = false
+                if (token != playToken) return@runOnUiThread
+                if (!smartShuffleOn()) return@runOnUiThread
+                if (current?.id != seed.id || current?.source != seed.source) {
+                    return@runOnUiThread
+                }
+                val inQueue = queue.map { trackKey(it) }.toHashSet()
+                val fresh = list.filter { trackKey(it) !in inQueue }.take(5)
+                if (fresh.isEmpty()) return@runOnUiThread
+                val startIdx = queue.size
+                queue = queue + fresh
+                val newOrder = playOrder.toMutableList()
+                fresh.indices.forEach { newOrder.add(startIdx + it) }
+                playOrder = newOrder
+                fresh.forEach { smartPickKeys.add(trackKey(it)) }
+                if (::queueOverlay.isInitialized &&
+                    queueOverlay.visibility == View.VISIBLE
+                ) {
+                    showQueue()
+                }
+            }
+        }
     }
 
     private fun toggleRepeat() {
@@ -10551,7 +10655,9 @@ class MainActivity : Activity() {
         createLp.topMargin = dp(4)
         createLp.bottomMargin = dp(12)
         content.addView(createBtn, createLp)
+        val pinIds = PlaylistPins.ids(this).toHashSet()
         val playlists = Playlists.all(this)
+            .sortedByDescending { it.id in pinIds }
         if (playlists.isEmpty()) {
             content.addView(label("No playlists yet. Make one with the button above, or from any song's ⋯ menu.", 14.5f, white50))
         } else {
@@ -10571,8 +10677,24 @@ class MainActivity : Activity() {
         content.addView(sectionTitle("On This Device"))
         val locals = LocalTracks.all(this)
         if (locals.isNotEmpty()) {
-            val list = locals
+            val localMode = SortPrefs.get(this, "local", SortPrefs.RECENT)
+            val list = sortTracksByMode(locals.reversed(), localMode)
             content.addView(sectionTitle("${list.size} imported"))
+            content.addView(
+                sortRowView(
+                    "local",
+                    listOf(
+                        SortPrefs.RECENT to "Recently added",
+                        SortPrefs.TITLE to "Title",
+                        SortPrefs.ARTIST to "Artist",
+                        SortPrefs.DURATION to "Duration"
+                    ),
+                    SortPrefs.RECENT
+                ) {
+                    retainedRoots.remove("Library")
+                    showLibrary()
+                }
+            )
             // Chunked (0.6.3, S1); the Import row + format note
             // render in onDone so they stay BELOW the tracks.
             val gen = generation
@@ -10861,7 +10983,9 @@ class MainActivity : Activity() {
             roundedClip(this, 9)
         }
         val first = p.tracks.firstOrNull()
-        ArtworkLoader.load(first?.artworkSmall ?: first?.artworkLarge, img, null, dp(52))
+        ArtworkLoader.load(
+            p.cover ?: first?.artworkSmall ?: first?.artworkLarge, img, null, dp(52)
+        )
         row.addView(img, LinearLayout.LayoutParams(dp(52), dp(52)))
         val text = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -10873,6 +10997,7 @@ class MainActivity : Activity() {
         })
         val totalSec = p.tracks.sumOf { it.duration }
         val sub = buildString {
+            if (PlaylistPins.isPinned(this@MainActivity, p.id)) append("Pinned · ")
             append("${p.tracks.size} tracks")
             if (totalSec > 0) append(" · ").append(fmt(totalSec * 1000))
         }
@@ -10888,6 +11013,16 @@ class MainActivity : Activity() {
     private fun showPlaylistMenu(p: Playlist) {
         showMenu(
             p.name, listOf(
+                (if (PlaylistPins.isPinned(this, p.id)) "Unpin" else "Pin to top") to {
+                    val nowPinned = PlaylistPins.toggle(this, p.id)
+                    Toast.makeText(
+                        this,
+                        if (nowPinned) "Pinned to the top of your library" else "Unpinned",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    if (visibleScreen != "Playlist") refreshLibraryAfterMutation()
+                },
+                "Set cover…" to { showCoverPicker(p) },
                 "Play" to {
                     if (p.tracks.isNotEmpty()) {
                         setQueue(p.tracks)
@@ -10927,6 +11062,28 @@ class MainActivity : Activity() {
                 }
             )
         )
+    }
+
+    private fun showCoverPicker(p: Playlist) {
+        val arts = p.tracks
+            .mapNotNull { t -> (t.artworkLarge ?: t.artworkSmall)?.let { t to it } }
+            .distinctBy { it.second }
+            .take(8)
+        val items = mutableListOf<Pair<String, () -> Unit>>()
+        items += "Auto (artwork mosaic)" to { setPlaylistCover(p, null) }
+        arts.forEach { (t, url) ->
+            items += t.title to { setPlaylistCover(p, url) }
+        }
+        showMenu("Playlist cover", items)
+    }
+
+    private fun setPlaylistCover(p: Playlist, cover: String?) {
+        Playlists.setCover(this, p.id, cover)
+        if (visibleScreen == "Playlist") {
+            showPlaylist(p.id)
+        } else {
+            refreshLibraryAfterMutation()
+        }
     }
 
     private fun showPlaylist(playlistId: String) {
@@ -10974,7 +11131,13 @@ class MainActivity : Activity() {
         bannerLp.topMargin = dp(8)
         banner.layoutParams = bannerLp
         val mosaicTracks = p.tracks.take(4)
-        if (mosaicTracks.isEmpty()) {
+        if (p.cover != null) {
+            val img = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+            ArtworkLoader.load(
+                p.cover, img, null, resources.displayMetrics.widthPixels
+            )
+            banner.addView(img, FrameLayout.LayoutParams(-1, -1))
+        } else if (mosaicTracks.isEmpty()) {
             banner.addView(
                 icon(R.drawable.ic_library, white50).apply {
                     setPadding(dp(30), dp(30), dp(30), dp(30))
@@ -12752,7 +12915,12 @@ class MainActivity : Activity() {
                 rest.forEach { qi -> items.add(QueueItem.Row(queue[qi], isCurrent = false, queuePos = qi)) }
             }
         }
+        queueItemsRef = items
         queueRecycler.adapter = QueueAdapter(items)
+        if (queueTouchHelper == null) {
+            queueTouchHelper = ItemTouchHelper(QueueDragCallback())
+            queueTouchHelper?.attachToRecyclerView(queueRecycler)
+        }
         queueOverlay.visibility = View.VISIBLE
         // 0.6.9: spring entrance (fade + rise from 24dp) instead
         // of the alpha-only 180ms fade.
@@ -12777,7 +12945,7 @@ class MainActivity : Activity() {
      * visualizer set a bind installs leaves the registry through
      * the S4 detach pruning when the holder recycles.
      */
-    private inner class QueueAdapter(private val items: List<QueueItem>) :
+    private inner class QueueAdapter(private val items: MutableList<QueueItem>) :
         RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
         override fun getItemViewType(position: Int): Int = when (items[position]) {
@@ -12816,6 +12984,7 @@ class MainActivity : Activity() {
                     val box = holder.itemView as LinearLayout
                     box.removeAllViews()
                     box.addView(modeChip("Shuffle", shuffleOn) { toggleShuffle(); showQueue() })
+                    box.addView(modeChip("Smart Shuffle", smartShuffleOn()) { toggleSmartShuffle(); showQueue() })
                     val repeatText = when (repeatMode) {
                         1 -> "Repeat All"
                         2 -> "Repeat One"
@@ -12882,6 +13051,10 @@ class MainActivity : Activity() {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
+            val smartView: TextView = label("Smart pick", 11.5f, accent, mediumTf).apply {
+                setPadding(0, dp(2), 0, 0)
+                visibility = View.GONE
+            }
             val vizSlot = FrameLayout(this@MainActivity)
             val removeView: TextView = label("✕", 15f, white50).apply {
                 setPadding(dp(10), dp(6), dp(4), dp(6))
@@ -12902,6 +13075,7 @@ class MainActivity : Activity() {
                 }
                 text.addView(titleView)
                 text.addView(artistView)
+                text.addView(smartView)
                 row.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
                 row.addView(vizSlot)
                 row.addView(removeView)
@@ -12924,6 +13098,12 @@ class MainActivity : Activity() {
                 ArtworkLoader.load(
                     item.track.artworkSmall ?: item.track.artworkLarge, img, null, dp(46)
                 )
+                smartView.visibility =
+                    if (!item.isCurrent && trackKey(item.track) in smartPickKeys) {
+                        View.VISIBLE
+                    } else {
+                        View.GONE
+                    }
                 vizSlot.removeAllViews()
                 if (item.isCurrent && isPlayingSafe()) vizSlot.addView(visualizer())
                 removeView.visibility =
@@ -12935,6 +13115,49 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    private inner class QueueDragCallback :
+        ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP or ItemTouchHelper.DOWN, 0) {
+
+        override fun getMovementFlags(
+            recyclerView: RecyclerView,
+            viewHolder: RecyclerView.ViewHolder
+        ): Int {
+            val item = queueItemsRef?.getOrNull(viewHolder.bindingAdapterPosition)
+            val draggable = item is QueueItem.Row && !item.isCurrent && item.queuePos >= 0
+            return if (draggable) {
+                makeMovementFlags(ItemTouchHelper.UP or ItemTouchHelper.DOWN, 0)
+            } else {
+                0
+            }
+        }
+
+        override fun onMove(
+            recyclerView: RecyclerView,
+            viewHolder: RecyclerView.ViewHolder,
+            target: RecyclerView.ViewHolder
+        ): Boolean {
+            val items = queueItemsRef ?: return false
+            val from = viewHolder.bindingAdapterPosition
+            val to = target.bindingAdapterPosition
+            val a = items.getOrNull(from) as? QueueItem.Row ?: return false
+            val b = items.getOrNull(to) as? QueueItem.Row ?: return false
+            if (a.isCurrent || b.isCurrent || a.queuePos < 0 || b.queuePos < 0) return false
+            if ((a.queuePos in manualIndices) != (b.queuePos in manualIndices)) return false
+            val pa = playOrder.indexOf(a.queuePos)
+            val pb = playOrder.indexOf(b.queuePos)
+            if (pa < 0 || pb < 0) return false
+            val newOrder = playOrder.toMutableList()
+            newOrder[pa] = b.queuePos
+            newOrder[pb] = a.queuePos
+            playOrder = newOrder
+            java.util.Collections.swap(items, from, to)
+            (recyclerView.adapter as? QueueAdapter)?.notifyItemMoved(from, to)
+            return true
+        }
+
+        override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {}
     }
 
     private fun modeChip(text: String, active: Boolean, onClick: () -> Unit): TextView {
