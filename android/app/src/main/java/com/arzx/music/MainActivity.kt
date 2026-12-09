@@ -981,12 +981,16 @@ class MainActivity : Activity() {
     private var myControls: PlaybackBridge.Controls? = null
 
     /** A stop/pause intent that arrived while a tap-to-play was
-     *  still resolving (0.6.3, WS-C): the pending start consumes
-     *  it and lands prepared-and-paused instead of autoplaying
-     *  against the user's explicit stop. Cleared by the next
-     *  explicit play() and consumed by startPlaybackInternal. */
+     *  still resolving (0.6.3, WS-C), recorded as the token of
+     *  the play it belongs to: EVERY start that play builds —
+     *  the first build, a ladder retry, the Audius fallback's
+     *  re-entry — lands prepared-and-paused instead of
+     *  autoplaying against the user's explicit stop. A new
+     *  play() supersedes it by advancing the token, so nothing
+     *  clears it and no later build of the same play can lose
+     *  it. -1 = no intent recorded. */
     @Volatile
-    private var suppressAutoPlay = false
+    private var suppressPlayToken = -1
 
     /** Set by stopPlayback (0.6.3): while stopped, the bridge
      *  stays silent — refreshPlaybackUi must not re-push a paused
@@ -3170,7 +3174,7 @@ class MainActivity : Activity() {
             val img = ImageView(this).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
             }
-            ArtworkLoader.load(artTrack.artworkLarge ?: artTrack.artworkSmall, img)
+            ArtworkLoader.load(artTrack.artworkLarge ?: artTrack.artworkSmall, img, artTrack.artworkSmall)
             artSlot.addView(img, FrameLayout.LayoutParams(-1, -1))
         } else {
             // Empty playlist: the tinted tile + library glyph,
@@ -3405,7 +3409,7 @@ class MainActivity : Activity() {
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 roundedClip(this, 10)
             }
-            ArtworkLoader.load(item.artworkLarge ?: item.artworkSmall, img)
+            ArtworkLoader.load(item.artworkLarge ?: item.artworkSmall, img, item.artworkSmall)
             if (showProgress) {
                 // Jump back in (0.6.14): the art wears a resume
                 // ring when ListenProgress has a real position
@@ -3487,7 +3491,8 @@ class MainActivity : Activity() {
                     scaleType = ImageView.ScaleType.CENTER_CROP
                 }
                 ArtworkLoader.load(
-                    mosaicTracks[0].artworkLarge ?: mosaicTracks[0].artworkSmall, img
+                    mosaicTracks[0].artworkLarge ?: mosaicTracks[0].artworkSmall, img,
+                    mosaicTracks[0].artworkSmall
                 )
                 frame.addView(img, FrameLayout.LayoutParams(-1, -1))
             } else {
@@ -3503,7 +3508,7 @@ class MainActivity : Activity() {
                         val cell = ImageView(this).apply {
                             scaleType = ImageView.ScaleType.CENTER_CROP
                         }
-                        ArtworkLoader.load(t.artworkLarge ?: t.artworkSmall, cell)
+                        ArtworkLoader.load(t.artworkLarge ?: t.artworkSmall, cell, t.artworkSmall)
                         rowL.addView(cell, LinearLayout.LayoutParams(0, -1, 1f))
                     }
                     grid.addView(rowL, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -7269,8 +7274,8 @@ class MainActivity : Activity() {
     private fun play(track: Track) {
         // An explicit new play is a fresh intent: any stop/pause
         // recorded against an EARLIER resolution (0.6.3, WS-C)
-        // must not leak into this one and mute it.
-        suppressAutoPlay = false
+        // is keyed to that play's token and cannot leak into
+        // this one and mute it.
         // 0.6.19: a new play settles a running styled Mix
         // transition first (same rule as a transport tap): the
         // outgoing is released, the EQ override ends, and the
@@ -7542,7 +7547,18 @@ class MainActivity : Activity() {
                     "That version failed — playing another version instead.",
                     Toast.LENGTH_LONG
                 ).show()
+                // The fallback is the SAME play continuing, not a
+                // new intent: a stop/pause recorded against it
+                // transfers to the fallback's token, and the start
+                // it just built lands paused like any other start
+                // of this play.
+                val intentHeld = suppressPlayToken == token
                 play(found)
+                if (intentHeld) {
+                    suppressPlayToken = playToken
+                    player?.pause()
+                    refreshPlaybackUi()
+                }
             }
         }
     }
@@ -7732,11 +7748,11 @@ class MainActivity : Activity() {
         try {
             exo.setMediaItem(item)
             exo.prepare()
-            if (suppressAutoPlay) {
+            if (suppressPlayToken == sessionToken) {
                 // Stopped or paused mid-resolution (0.6.3, WS-C):
                 // the start lands PREPARED AND SILENT — the
-                // user's stop is never overridden by a late READY.
-                suppressAutoPlay = false
+                // user's stop is never overridden by a late READY,
+                // on this build or any retry the same play makes.
             } else {
                 exo.play()
             }
@@ -8401,6 +8417,33 @@ class MainActivity : Activity() {
         activateGapless(prep, nextIdx)
     }
 
+    /** Hands a prep's ladder state to the foreground ladder at
+     *  activation: [beginYtResolution] establishes ytStage /
+     *  ytStageLabels / ytReports for a foreground play, and an
+     *  activated prep must establish the same state for ITS
+     *  track — the stage that produced the prep's stream counts
+     *  as consumed, the prep's untried stages remain. Without
+     *  the handover, a rejection of the activated player walked
+     *  the PREVIOUS track's ladder position: mid-list it skipped
+     *  this track's early stages, at the last stage it fell
+     *  straight through to the Audius fallback or the error with
+     *  none of this track's own contexts tried. */
+    private fun adoptPrepLadder(
+        resolved: StreamResolver.Resolved?,
+        pendingStages: List<String>,
+        fromCache: Boolean
+    ) {
+        if (resolved == null) return
+        ytReports.clear()
+        ytCached = if (fromCache) resolved else null
+        ytStageLabels = if (fromCache) {
+            listOf("CACHE") + StreamResolver.youtubeStageLabels()
+        } else {
+            StreamResolver.youtubeStageLabels()
+        }
+        ytStage = ytStageLabels.size - pendingStages.size - 1
+    }
+
     /** The swap itself: play()'s bookkeeping, but the new player
      *  is already prepared, so starting it IS the boundary — the
      *  old player is released only after the prep is installed,
@@ -8421,6 +8464,7 @@ class MainActivity : Activity() {
         // the wrong title, or skipped entirely.
         ytTrack = next
         ytQuality = effectiveQuality()
+        adoptPrepLadder(prep.resolved, prep.pendingStages, prep.fromCache)
         playToken++
         queueIndex = nextIdx
         prep.activated = true
@@ -8813,6 +8857,7 @@ class MainActivity : Activity() {
         PlayHistory.record(this, next)
         ytTrack = next
         ytQuality = effectiveQuality()
+        adoptPrepLadder(prep.resolved, prep.pendingStages, prep.fromCache)
         playToken++
         queueIndex = nextIdx
         prep.activated = true
@@ -9194,7 +9239,7 @@ class MainActivity : Activity() {
             // explicit pause ("after stopping it doesnt stop").
             // The intent is now recorded; the pending start
             // consumes it and lands paused.
-            if (buffering || current != null) suppressAutoPlay = true
+            if (buffering || current != null) suppressPlayToken = playToken
             return
         }
         if (active.retired) {
@@ -9298,7 +9343,7 @@ class MainActivity : Activity() {
             // pending start so the late READY cannot autoplay
             // (same rule as the mid-resolution pause in
             // togglePlayback).
-            suppressAutoPlay = true
+            suppressPlayToken = playToken
             playToken++
         }
         lastPushedTrackKey = null
@@ -11151,7 +11196,7 @@ class MainActivity : Activity() {
             // layout; the banner is screen-wide, so say so.
             ArtworkLoader.load(
                 mosaicTracks[0].artworkLarge ?: mosaicTracks[0].artworkSmall,
-                img, null, resources.displayMetrics.widthPixels
+                img, mosaicTracks[0].artworkSmall, resources.displayMetrics.widthPixels
             )
             banner.addView(img, FrameLayout.LayoutParams(-1, -1))
         } else {
@@ -11165,7 +11210,7 @@ class MainActivity : Activity() {
                     // Each cell shows at half screen width; decode
                     // to that bucket (256) instead of the 512
                     // fallback — 4 cells, ~4x less decode work.
-                    ArtworkLoader.load(t.artworkLarge ?: t.artworkSmall, cell, null, cellPx)
+                    ArtworkLoader.load(t.artworkLarge ?: t.artworkSmall, cell, t.artworkSmall, cellPx)
                     rowL.addView(cell, LinearLayout.LayoutParams(0, -1, 1f))
                 }
                 grid.addView(rowL, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -13931,7 +13976,7 @@ class MainActivity : Activity() {
         // playToken, and after this bump none of them may build
         // or start a player inside this dying instance.
         playToken++
-        suppressAutoPlay = true
+        suppressPlayToken = playToken
         // 0.6.13: the profile bottom sheet and the sleep-expiry
         // fade join the teardown explicitly — the dialog
         // outlived the activity before (a leaked window on
