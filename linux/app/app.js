@@ -3012,9 +3012,41 @@ paintSeekRatio(0, 0);
 renderSideRecent();
 renderSidePlaylists();
 const ART_SPACER = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+const artHealTried = new Set();
+async function healArtwork(id) {
+  if (!id || artHealTried.has(id) || !/^[A-Za-z0-9_-]{11}$/.test(id)) return;
+  artHealTried.add(id);
+  const track = findTrack(id);
+  if (!track || !track.artwork) return;
+  let fresh = null;
+  try {
+    const q = encodeURIComponent(`${track.title || ""} ${track.artist || ""}`.trim());
+    const data = await api(`/search?q=${q}`);
+    fresh = (data.results || []).find((t) => t.id === id) || null;
+  } catch { return; }
+  if (!fresh || !fresh.artwork || fresh.artwork === track.artwork) return;
+  [recentPlays, likes, ...playlists.map((p) => p.tracks)].forEach((list) =>
+    (list || []).forEach((t) => { if (t && t.id === id) t.artwork = fresh.artwork; }));
+  const reg = trackReg.get(id);
+  if (reg) reg.artwork = fresh.artwork;
+  store.set("arzxsh.likes", likes);
+  store.set("arzxsh.recent", recentPlays);
+  store.set("arzxsh.playlists", playlists);
+  document.querySelectorAll(`[data-play="${CSS.escape(id)}"] img`).forEach((img) => {
+    img.src = img.closest(".card-art") ? artMed(fresh.artwork) : artSmall(fresh.artwork);
+  });
+  if (player.current && player.current.id === id) {
+    const pArt = $("#pArt");
+    if (pArt) pArt.src = artSmall(fresh.artwork);
+  }
+}
 document.addEventListener("error", (e) => {
   const t = e.target;
-  if (t && t.tagName === "IMG" && t.src !== ART_SPACER) t.src = ART_SPACER;
+  if (t && t.tagName === "IMG" && t.src !== ART_SPACER) {
+    const holder = t.closest ? t.closest("[data-play]") : null;
+    if (holder) healArtwork(holder.dataset.play);
+    t.src = ART_SPACER;
+  }
 }, true);
 [likes, recentPlays, ...playlists.map((p) => p.tracks)].forEach((list) => {
   list.forEach((t) => {
