@@ -1619,7 +1619,7 @@ function refreshLikeUi() {
 const player = {
   queue: [], index: -1, current: null, contextName: "",
   playing: false, shuffle: false, repeat: 0, playlistId: null,
-  radioBusy: false, failCount: 0,
+  radioBusy: false,
   smartShuffle: !!store.get("arzxsh.smartShuffle", false), smartBusy: false,
 };
 function makeDeck() {
@@ -1712,12 +1712,11 @@ function startAt(idx, fade, tr) {
   if (!track) return;
   player.index = idx;
   player.current = track;
-  player.failCount = 0;
   ensureWebAudio();
   const from = activeDeck;
   const to = fade ? idleDeck : activeDeck;
   if (fade) { activeDeck = to; idleDeck = from; }
-  const wasPreloaded = to.trackId === track.id && to.el.src;
+  const wasPreloaded = to.trackId === track.id && to.el.src && !to.el.error;
   to.trackId = track.id;
   if (!wasPreloaded) to.el.src = urlFor(track);
   to.el.currentTime = fade && tr ? (tr.inSkip || 0) : 0;
@@ -1818,15 +1817,16 @@ function togglePlay() {
 }
 function onTrackError(deck) {
   if (deck !== activeDeck) return;
-  player.failCount++;
-  if (player.failCount <= 2) {
-    toast("Couldn't load this track, skipping to the next one.");
-    advance(true, false);
-  } else {
-    toast("Playback stopped, the stream couldn't be loaded.");
-    stopPlayback();
-  }
+  if (!player.current || deck.trackId !== player.current.id) return;
+  stopPlayback();
+  $("#playError").classList.remove("hidden");
 }
+function hidePlayError() {
+  $("#playError").classList.add("hidden");
+}
+$("#playRetry").onclick = () => {
+  if (player.current) startAt(player.index, false);
+};
 decks.forEach((deck) => {
   deck.el.addEventListener("ended", () => {
     if (deck !== activeDeck) return;
@@ -1846,7 +1846,7 @@ decks.forEach((deck) => {
   });
   deck.el.addEventListener("playing", () => {
     if (deck !== activeDeck) return;
-    player.failCount = 0;
+    hidePlayError();
     player.playing = true;
     syncPlayButtons();
     markCurrentRows();
@@ -2043,11 +2043,22 @@ function crossfadeNpArt(src) {
   if (!incoming || !outgoing) return;
   if (incoming.getAttribute("src") === src && incoming.classList.contains("active")) return;
   if (outgoing.getAttribute("src") === src && outgoing.classList.contains("active")) return;
+  incoming.dataset.fullSrc = src;
+  delete incoming.dataset.fbk;
   incoming.src = src;
   incoming.classList.add("active");
   outgoing.classList.remove("active");
   npArtActive = 1 - npArtActive;
 }
+npArtLayers.forEach((img) => {
+  if (!img) return;
+  img.addEventListener("error", () => {
+    const want = img.dataset.fullSrc;
+    if (!want || img.dataset.fbk === want) return;
+    img.dataset.fbk = want;
+    img.src = artMed(want);
+  });
+});
 function crossfadeNpBackdrop(src) {
   const outgoing = npBackdropLayers[npBackdropActive];
   const incoming = npBackdropLayers[1 - npBackdropActive];
@@ -2076,6 +2087,7 @@ function crossfadeAmbient(src) {
   ambientActive = 1 - ambientActive;
 }
 function onTrackChanged(track) {
+  hidePlayError();
   $("#player").classList.remove("hidden");
   document.body.classList.remove("no-player");
   $("#pArt").src = artSmall(track.artwork);
@@ -2084,7 +2096,7 @@ function onTrackChanged(track) {
   crossfadeNpArt(track.artwork || "");
   $("#npTitle").textContent = track.title;
   $("#npArtist").textContent = track.artist;
-  crossfadeNpBackdrop(track.artwork && /^https:\/\//.test(track.artwork) ? track.artwork : "");
+  crossfadeNpBackdrop(track.artwork && /^https:\/\//.test(track.artwork) ? artMed(track.artwork) : "");
   $("#npContext").textContent = player.contextName || "Now Playing";
   applyArtworkAccent(track);
   const npLeft = document.querySelector(".np-left");
@@ -2103,7 +2115,7 @@ function onTrackChanged(track) {
   if (navigator.mediaSession) {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: track.title, artist: track.artist, album: track.album || "",
-      artwork: track.artwork ? [{ src: track.artwork, sizes: "512x512" }] : [],
+      artwork: track.artwork ? [{ src: artMed(track.artwork), sizes: "512x512" }] : [],
     });
   }
 }
@@ -2237,8 +2249,8 @@ $("#muteBtn").onclick = toggleMute;
 $("#npMute").onclick = toggleMute;
 setVolume(store.get("arzxsh.volume", 80));
 if (navigator.mediaSession) {
-  navigator.mediaSession.setActionHandler("play", togglePlay);
-  navigator.mediaSession.setActionHandler("pause", togglePlay);
+  navigator.mediaSession.setActionHandler("play", () => { if (!player.playing) togglePlay(); });
+  navigator.mediaSession.setActionHandler("pause", () => { if (player.playing) togglePlay(); });
   navigator.mediaSession.setActionHandler("nexttrack", () => { const n = nextIndex(false); if (n >= 0) startAt(n, false); });
   navigator.mediaSession.setActionHandler("previoustrack", prevTrack);
 }
@@ -2606,7 +2618,7 @@ function applyArtworkAccent(track) {
     }
   };
   img.onerror = () => {};
-  img.src = track.artwork;
+  img.src = artMed(track.artwork);
 }
 function sampleAccent(img) {
   const S = 28;
