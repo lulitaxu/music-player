@@ -73,9 +73,14 @@
     <content_attribute id="social-contacts">none</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.6.26" date="2026-12-09">
+      <description>
+        <p>Desktop fixes: the Now Playing cover loads reliably again, playback no longer starts on its own, and a track that fails to load now stops with a retry option instead of skipping the rest of the queue.</p>
+      </description>
+    </release>
     <release version="0.6.25" date="2026-12-09">
       <description>
-        <p>Desktop fixes: the Now Playing cover loads reliably again, playback no longer starts on its own after restoring a session, and a track that fails to load no longer skips the rest of the queue.</p>
+        <p>Playback reliability fixes: covers load on a cold start, pausing a track while it is still loading sticks, and gapless transitions no longer skip a track whose stream fails mid-play.</p>
       </description>
     </release>
     <release version="0.6.23" date="2026-11-22">
