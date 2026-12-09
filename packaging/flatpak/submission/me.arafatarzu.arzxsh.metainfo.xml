@@ -73,6 +73,11 @@
     <content_attribute id="social-contacts">none</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.6.27" date="2026-12-10">
+      <description>
+        <p>Desktop fix: album covers saved in your library, likes and playlists that stop loading now repair themselves from the catalog instead of staying blank.</p>
+      </description>
+    </release>
     <release version="0.6.26" date="2026-12-09">
       <description>
         <p>Desktop fixes: the Now Playing cover loads reliably again, playback no longer starts on its own, and a track that fails to load now stops with a retry option instead of skipping the rest of the queue.</p>
