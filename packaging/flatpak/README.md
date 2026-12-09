@@ -87,16 +87,19 @@ Once arzxsh is on Flathub this stops mattering: `flatpak update`
 
 ## Before submitting to Flathub
 
-1. Test build above passes and the player actually plays, shows synced
-   lyrics and downloads a track.
-2. Capture 2-3 real screenshots of the app (Home, Now Playing with
-   lyrics) and add them to the metainfo `<screenshots>` section with
-   hosted URLs.
+A ready submission package lives in `submission/` (manifest on the
+GNOME 50 runtime with the app pinned to the published git tag, cp313
+backend wheels, raster icons, updated metainfo) with real screenshots
+in `screenshots/`. See `submission/README.md` for what is done and the
+exact remaining steps. In short:
+
+1. Push and tag the current desktop state, then bump the manifest's
+   git pin and the metainfo release entry to that tag.
+2. Test build the submission manifest and confirm the player plays,
+   shows synced lyrics and downloads a track.
 3. Run flatpak-builder-lint on the manifest and the built repo.
-4. Submission is a PR to github.com/flathub/flathub with this manifest;
-   in the submission repo the app module's `type: dir` source is
-   replaced by a `type: git` source pointing at the music-player repo
-   and the release tag. Expect a review round or two.
+4. Submission is a PR to github.com/flathub/flathub with the contents
+   of `submission/`. Expect a review round or two.
 
 App ID: `me.arafatarzu.arzxsh` (from arzxsh.arafatarzu.me).
 Runtime: org.gnome.Platform 47 (GTK4 + WebKitGTK 6 + Python 3.12, which
