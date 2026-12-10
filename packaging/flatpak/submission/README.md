@@ -2,8 +2,10 @@
 
 This folder is the ready-to-submit Flathub package for
 `me.arafatarzu.arzxsh`. It becomes the content of the app's repo in the
-flathub GitHub org when the submission PR is opened. Nothing here has
-been submitted yet.
+flathub GitHub org when the submission PR is opened. A first submission
+(PR #11556, 2026-12-09) was closed as too-new; resubmission is planned
+for around 2026-12-30, once the source repo is two months old, and is
+opened by Arzu himself.
 
 ## Contents
 
@@ -13,7 +15,7 @@ been submitted yet.
     which is end-of-life; Flathub rejects EOL runtimes for new
     submissions).
   - The app module builds from the published GitHub source
-    (`type: git`, tag `v0.6.25`, commit pinned) instead of a local
+    (`type: git`, tag `v0.6.31`, commit pinned) instead of a local
     `type: dir` source.
   - Desktop file, metainfo and icons are carried as `type: file`
     sources next to the manifest, as is normal for a Flathub repo.
@@ -28,23 +30,19 @@ been submitted yet.
   cp310-abi3 and works unchanged on 3.13.
 - `me.arafatarzu.arzxsh.metainfo.xml` — updated copy of the metainfo:
   modern `<developer id>` element, three real screenshots with captions,
-  a 0.6.25 release entry, and description copy that no longer claims
+  release entries up to 0.6.31, and description copy that no longer claims
   there are no accounts (sync exists, opt-in). Validated with
-  `appstreamcli validate --pedantic`: clean except the screenshot URLs,
-  which resolve only after this repo state is pushed to GitHub (they
-  point at the commit that adds the screenshots).
+  `appstreamcli validate --pedantic`.
 - Screenshots live in `../screenshots/` (home.png, now-playing.png,
   search.png), captured from the real running app at 1280x800.
 
 ## Before opening the PR — remaining steps
 
-1. **Bump the source pin.** The manifest pins tag `v0.6.25`
-   (909168e). The desktop bug-fix commit on top of it
-   (54724b2: Now Playing cover, self-starting playback, auto-skip) is
-   not pushed or tagged yet. Push it, tag a new release (0.6.26), and
-   update `tag:`/`commit:` in the manifest and the top `<release>` in
-   the metainfo before submitting, so the store build contains the
-   fixes the 0.6.25 release notes describe.
+1. **Check the source pin.** The manifest pins tag `v0.6.31`
+   (bd15b52), matching the top `<release>` in the metainfo. If a newer
+   release has been tagged by submission time, update `tag:`/`commit:`
+   in the manifest and add the matching `<release>` entry first, so the
+   store build contains what the release notes describe.
 2. **Verified build on Arch.** Run the submission manifest through a
    full local build and an actual run:
    ```bash
@@ -67,7 +65,8 @@ been submitted yet.
    flatpak run --command=flatpak-builder-lint org.flatpak.Builder repo repo-dir
    ```
 4. **Open the PR** to github.com/flathub/flathub adding this folder's
-   contents as the new app repo. Expect a review round; likely topics
+   contents as the new app repo. Arzu opens this himself, with his own
+   disclosure. Expect a review round; likely topics
    are the network permission (inherent to a streaming player), the
    `xdg-music` read-write access (local library + downloads), and how
    the catalog is sourced.

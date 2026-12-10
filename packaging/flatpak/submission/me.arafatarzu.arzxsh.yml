@@ -21,6 +21,8 @@ modules:
     build-commands:
       - install -Dm755 arzxsh.sh /app/bin/arzxsh
       - install -Dm644 ytmusic-backend/app.py /app/share/arzxsh/ytmusic-backend/app.py
+      - install -Dm644 ytmusic-backend/sync.py /app/share/arzxsh/ytmusic-backend/sync.py
+      - install -Dm644 ytmusic-backend/gemini.py /app/share/arzxsh/ytmusic-backend/gemini.py
       - mkdir -p /app/share/arzxsh/linux && cp -r linux/app /app/share/arzxsh/linux/app
       - install -Dm644 linux/shell/arzxsh_shell.py /app/share/arzxsh/shell/arzxsh_shell.py
       - install -Dm644 me.arafatarzu.arzxsh.desktop /app/share/applications/me.arafatarzu.arzxsh.desktop
@@ -33,8 +35,8 @@ modules:
     sources:
       - type: git
         url: https://github.com/lulitaxu/music-player.git
-        tag: v0.6.28
-        commit: cf029169bd3eb313e4e4ccf66509c9618f74799b
+        tag: v0.6.31
+        commit: bd15b52a928f9faf49ee41b80c184c5f01290ee6
       - type: file
         path: arzxsh.sh
       - type: file

@@ -26,7 +26,9 @@
       anywhere else.
     </p>
   </description>
-  <developer_name>Arafat Arzu</developer_name>
+  <developer id="me.arafatarzu">
+    <name>Arafat Arzu</name>
+  </developer>
   <launchable type="desktop-id">me.arafatarzu.arzxsh.desktop</launchable>
   <provides>
     <binary>arzxsh</binary>
@@ -55,6 +57,36 @@
     <content_attribute id="social-contacts">none</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.6.31" date="2026-12-11">
+      <description>
+        <p>Lyrics in any script can now be shown in Latin-letter spelling with the ABC button on the lyrics screen: same words, easier to sing along. More synced-lyrics sources, so more songs show timed lyrics, and cover art loads at higher resolution.</p>
+      </description>
+    </release>
+    <release version="0.6.30" date="2026-12-11">
+      <description>
+        <p>Optional smart features, powered by your own Gemini API key entered in Settings: build a playlist from a vibe description, read what lyrics mean, and get smart next-track picks. The key is stored only on your device and sent only to Google. Without a key, the app works exactly as before.</p>
+      </description>
+    </release>
+    <release version="0.6.28" date="2026-12-10">
+      <description>
+        <p>Security fixes: the local backend now always guards its controls with a per-run token, the home greeting handles synced account names safely, and cover art is only fetched from the catalog's own image servers. The command-line app's image library moves to a current, patched version.</p>
+      </description>
+    </release>
+    <release version="0.6.27" date="2026-12-10">
+      <description>
+        <p>Desktop fix: album covers saved in your library, likes and playlists that stop loading now repair themselves from the catalog instead of staying blank.</p>
+      </description>
+    </release>
+    <release version="0.6.26" date="2026-12-09">
+      <description>
+        <p>Desktop fixes: the Now Playing cover loads reliably again, playback no longer starts on its own, and a track that fails to load now stops with a retry option instead of skipping the rest of the queue.</p>
+      </description>
+    </release>
+    <release version="0.6.25" date="2026-12-09">
+      <description>
+        <p>Playback reliability fixes: covers load on a cold start, pausing a track while it is still loading sticks, and gapless transitions no longer skip a track whose stream fails mid-play.</p>
+      </description>
+    </release>
     <release version="0.6.23" date="2026-11-22">
       <description>
         <p>Synced lyrics, artwork-accent Now Playing, and the first desktop release.</p>

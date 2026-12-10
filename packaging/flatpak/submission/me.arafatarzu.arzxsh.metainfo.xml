@@ -73,6 +73,16 @@
     <content_attribute id="social-contacts">none</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.6.31" date="2026-12-11">
+      <description>
+        <p>Lyrics in any script can now be shown in Latin-letter spelling with the ABC button on the lyrics screen: same words, easier to sing along. More synced-lyrics sources, so more songs show timed lyrics, and cover art loads at higher resolution.</p>
+      </description>
+    </release>
+    <release version="0.6.30" date="2026-12-11">
+      <description>
+        <p>Optional smart features, powered by your own Gemini API key entered in Settings: build a playlist from a vibe description, read what lyrics mean, and get smart next-track picks. The key is stored only on your device and sent only to Google. Without a key, the app works exactly as before.</p>
+      </description>
+    </release>
     <release version="0.6.28" date="2026-12-10">
       <description>
         <p>Security fixes: the local backend now always guards its controls with a per-run token, the home greeting handles synced account names safely, and cover art is only fetched from the catalog's own image servers. The command-line app's image library moves to a current, patched version.</p>
