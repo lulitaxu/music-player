@@ -198,6 +198,25 @@ object Playlists {
 
     /** Moves the track at [from] to [to] (explicit reorder control). */
     @Synchronized
+    fun replaceArtwork(ctx: Context, healed: Track) {
+        val key = trackKey(healed)
+        val current = all(ctx)
+        if (current.none { p -> p.tracks.any { trackKey(it) == key } }) return
+        write(ctx, current.map { p ->
+            p.copy(tracks = p.tracks.map { t ->
+                if (trackKey(t) == key) {
+                    t.copy(
+                        artworkSmall = healed.artworkSmall,
+                        artworkLarge = healed.artworkLarge
+                    )
+                } else {
+                    t
+                }
+            })
+        })
+    }
+
+    @Synchronized
     fun moveTrack(ctx: Context, id: String, from: Int, to: Int) {
         update(ctx, id) { p ->
             if (from !in p.tracks.indices || to !in p.tracks.indices || from == to) {
@@ -313,6 +332,23 @@ object Favorites {
     fun remove(ctx: Context, track: Track) {
         write(ctx, liked(ctx).filter { trackKey(it) != trackKey(track) })
     }
+
+    @Synchronized
+    fun replaceArtwork(ctx: Context, healed: Track) {
+        val key = trackKey(healed)
+        val current = liked(ctx)
+        if (current.none { trackKey(it) == key }) return
+        write(ctx, current.map { t ->
+            if (trackKey(t) == key) {
+                t.copy(
+                    artworkSmall = healed.artworkSmall,
+                    artworkLarge = healed.artworkLarge
+                )
+            } else {
+                t
+            }
+        })
+    }
 }
 
 // ------------------------------------------------------------ history & stats
@@ -384,6 +420,37 @@ object PlayHistory {
         val mutable = parsed.toMutableList()
         cachedEvents = mutable
         return mutable
+    }
+
+    @Synchronized
+    fun replaceArtwork(ctx: Context, healed: Track) {
+        val key = trackKey(healed)
+        val current = events(ctx)
+        if (current.none { trackKey(it.first) == key }) return
+        val updated = current.map { (t, ts) ->
+            val next = if (trackKey(t) == key) {
+                t.copy(
+                    artworkSmall = healed.artworkSmall,
+                    artworkLarge = healed.artworkLarge
+                )
+            } else {
+                t
+            }
+            next to ts
+        }.toMutableList()
+        cachedEvents = updated
+        val snapshot = ArrayList(updated)
+        val appCtx = ctx.applicationContext
+        persistExecutor.execute {
+            val arr = JSONArray()
+            snapshot.forEach { (t, ts) ->
+                arr.put(JSONObject().apply {
+                    put("track", trackToJson(t))
+                    put("ts", ts)
+                })
+            }
+            prefs(appCtx).edit().putString(KEY_EVENTS, arr.toString()).apply()
+        }
     }
 
     fun totalPlays(ctx: Context): Int = events(ctx).size

@@ -157,6 +157,11 @@ object ArtworkLoader {
     @Volatile
     var appFilesDir: java.io.File? = null
 
+    @Volatile
+    var appContext: android.content.Context? = null
+
+    fun sourceBytes(url: String): ByteArray? = downloadBytes(url)
+
     /** In-flight decodes by "url@bucket" (0.6.13 audit fix):
      *  concurrent loads of the same image (row + mini + hero in
      *  one frame burst) used to each fetch and decode it; they
@@ -288,11 +293,35 @@ object ArtworkLoader {
                 }
             }
         }
+        fun healFailed() {
+            val ctx = appContext ?: return
+            ArtworkHeal.maybeHeal(ctx, url) { healed ->
+                Handler(Looper.getMainLooper()).post {
+                    if (into.tag == key) {
+                        val primary = if (targetPx > 512) {
+                            healed.artworkLarge ?: healed.artworkSmall
+                        } else {
+                            healed.artworkSmall ?: healed.artworkLarge
+                        }
+                        val fallback = if (primary == healed.artworkSmall) {
+                            healed.artworkLarge
+                        } else {
+                            healed.artworkSmall
+                        }
+                        load(primary, into, fallback, targetPx, onReady)
+                    }
+                }
+            }
+        }
         decodeShared(url, bucket, exec) { bmp ->
             if (bmp != null) {
                 deliver(bmp)
             } else if (!fallbackUrl.isNullOrEmpty() && fallbackUrl != url) {
-                decodeShared(fallbackUrl, bucket, exec) { fb -> deliver(fb) }
+                decodeShared(fallbackUrl, bucket, exec) { fb ->
+                    if (fb != null) deliver(fb) else healFailed()
+                }
+            } else {
+                healFailed()
             }
         }
     }
@@ -1610,6 +1639,23 @@ class MainActivity : Activity() {
         instanceId = PlayerRegistry.claim()
         PlaybackBridge.clearState()
         ArtworkLoader.appFilesDir = filesDir
+        ArtworkLoader.appContext = applicationContext
+        ArtworkHeal.healedListener = { healed ->
+            runOnUiThread {
+                var changed = false
+                for (i in recentTracks.indices) {
+                    val t = recentTracks[i]
+                    if (t.id == healed.id && t.source == healed.source) {
+                        recentTracks[i] = t.copy(
+                            artworkSmall = healed.artworkSmall,
+                            artworkLarge = healed.artworkLarge
+                        )
+                        changed = true
+                    }
+                }
+                if (changed) persistRecents()
+            }
+        }
         audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
         eqController = EqController(this)
         recentTracks.addAll(loadRecents())
@@ -13295,6 +13341,10 @@ class MainActivity : Activity() {
         // synchronous truth; the JSON serialize + prefs write move
         // to the order-preserving stats thread, off play()'s
         // main-thread prelude.
+        persistRecents()
+    }
+
+    private fun persistRecents() {
         val snapshot = ArrayList(recentTracks)
         statsExecutor.execute {
             val arr = JSONArray()

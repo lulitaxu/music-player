@@ -720,6 +720,11 @@ object Downloads {
             tmp.copyTo(dest, overwrite = true)
             tmp.delete()
         }
+        TagEmbed.embed(ctx, dest, track)
+        if (!shouldContinue()) {
+            dest.delete()
+            throw StoppedException()
+        }
         val entry = Entry(track, fileName, System.currentTimeMillis())
         // Atomic completion (0.6.11): with parallel transfers,
         // the read-modify-write of the index must not interleave
@@ -729,6 +734,25 @@ object Downloads {
             clearStatus(ctx, key(track))
         }
         return entry
+    }
+
+    @Synchronized
+    fun replaceArtwork(ctx: Context, healed: Track) {
+        val key = key(healed)
+        val current = entries(ctx)
+        if (current.none { key(it.track) == key }) return
+        writeAll(ctx, current.map { e ->
+            if (key(e.track) == key) {
+                e.copy(
+                    track = e.track.copy(
+                        artworkSmall = healed.artworkSmall,
+                        artworkLarge = healed.artworkLarge
+                    )
+                )
+            } else {
+                e
+            }
+        })
     }
 
     @Synchronized

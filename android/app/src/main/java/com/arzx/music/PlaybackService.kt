@@ -192,6 +192,7 @@ class PlaybackService : Service() {
         // service can be the first component up in a fresh
         // process and it reads artwork through the loader.
         ArtworkLoader.appFilesDir = filesDir
+        ArtworkLoader.appContext = applicationContext
         val nm = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) {
             nm?.createNotificationChannel(
