@@ -124,7 +124,7 @@ _CSP = (
 # fetches: generous for one interactive user, useless for a loop.
 _EXPENSIVE_PREFIXES = ("/search", "/stream", "/audio", "/download",
                        "/radio", "/artist", "/album", "/playlist", "/lyrics", "/song",
-                       "/analyze")
+                       "/analyze", "/ai")
 _RATE_LIMIT = 120  # requests per minute across the expensive routes
 _rate_state: dict[str, float] = {}
 _rate_count = 0
@@ -1855,6 +1855,225 @@ def sync_signout():
     if _sync is not None:
         _sync.sign_out()
     return {"ok": True}
+
+
+try:
+    import gemini as _gemini
+except Exception:
+    _gemini = None
+
+
+def _ai_unavailable():
+    raise HTTPException(503, "Smart features are unavailable on this install.")
+
+
+def _ai_key_or_409():
+    if _gemini is None:
+        _ai_unavailable()
+    key = _gemini.load_key()
+    if not key:
+        raise HTTPException(409, _gemini.NO_KEY_MESSAGE)
+    return key
+
+
+async def _ai_body(request: Request):
+    raw = await request.body()
+    if len(raw) > 64 * 1024:
+        raise HTTPException(413, "That request was too large. Try again with less.")
+    if not raw:
+        return {}
+    try:
+        body = json.loads(raw)
+    except Exception:
+        raise HTTPException(400, "That request was not understood. Retry.")
+    if not isinstance(body, dict):
+        raise HTTPException(400, "That request was not understood. Retry.")
+    return body
+
+
+def _norm_words(value):
+    text = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", str(value or "").lower())
+    return [w for w in re.split(r"[^\w]+", text, flags=re.UNICODE) if w and w != "_"]
+
+
+def _resolve_song(title, artist):
+    try:
+        found = search(q=f"{title} {artist}", filter="songs", limit=8)
+    except Exception:
+        return None
+    results = found.get("results") if isinstance(found, dict) else None
+    if not results:
+        return None
+    want_title = _norm_words(title)
+    want_artist = set(_norm_words(artist))
+    if not want_title:
+        return None
+    best = None
+    best_score = 0.0
+    best_overlap = 0.0
+    for cand in results:
+        if not isinstance(cand, dict) or not cand.get("id"):
+            continue
+        cand_title = _norm_words(cand.get("title"))
+        if not cand_title:
+            continue
+        overlap = len(set(want_title) & set(cand_title)) / len(set(want_title))
+        if " ".join(want_title) == " ".join(cand_title):
+            overlap = 1.0
+        cand_artist = set(_norm_words(cand.get("artist")))
+        artist_hit = 1.0 if want_artist and want_artist & cand_artist else 0.0
+        score = overlap * 2 + artist_hit
+        if score > best_score:
+            best_score = score
+            best_overlap = overlap
+            best = cand
+    if best is None or best_overlap < 0.5:
+        return None
+    return best
+
+
+def _resolve_songs(songs, with_reason=False):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        hits = list(pool.map(lambda s: _resolve_song(s["title"], s["artist"]), songs))
+    tracks_out = []
+    missed = []
+    seen = set()
+    for song, hit in zip(songs, hits):
+        if hit is None:
+            missed.append({"title": song["title"], "artist": song["artist"]})
+            continue
+        if hit["id"] in seen:
+            continue
+        seen.add(hit["id"])
+        item = dict(hit)
+        if with_reason:
+            item["_smart"] = True
+            item["reason"] = song.get("reason") or ""
+        tracks_out.append(item)
+    return tracks_out, missed
+
+
+def _ai_call(prompt, validator):
+    key = _ai_key_or_409()
+    try:
+        return validator(_gemini.generate(prompt, key))
+    except _gemini.GeminiError as e:
+        raise HTTPException(e.status, e.message)
+
+
+@app.get("/ai/status")
+def ai_status():
+    if _gemini is None:
+        return {"configured": False}
+    return {"configured": _gemini.configured()}
+
+
+@app.post("/ai/config")
+async def ai_config_save(request: Request):
+    if _gemini is None:
+        _ai_unavailable()
+    body = await _ai_body(request)
+    try:
+        _gemini.save_key(body.get("api_key"))
+    except _gemini.GeminiError as e:
+        raise HTTPException(e.status, e.message)
+    except OSError:
+        raise HTTPException(500, "Your key could not be saved on this computer. Retry.")
+    return {"configured": True}
+
+
+@app.delete("/ai/config")
+def ai_config_clear():
+    if _gemini is None:
+        _ai_unavailable()
+    return {"configured": _gemini.clear_key()}
+
+
+@app.post("/ai/vibe")
+async def ai_vibe(request: Request):
+    if _gemini is None:
+        _ai_unavailable()
+    body = await _ai_body(request)
+    prompt = body.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise HTTPException(400, "Describe the vibe first, then generate.")
+    if len(prompt) > 500:
+        raise HTTPException(400, "Keep the vibe description under 500 characters.")
+    from starlette.concurrency import run_in_threadpool
+
+    def work():
+        picked = _ai_call(_gemini.vibe_prompt(prompt), _gemini.validate_vibe)
+        tracks_out, missed = _resolve_songs(picked["tracks"])
+        return {"name": picked["name"], "tracks": tracks_out, "missed": missed}
+
+    return await run_in_threadpool(work)
+
+
+@app.post("/ai/lyrics-insight")
+async def ai_lyrics_insight(request: Request):
+    if _gemini is None:
+        _ai_unavailable()
+    body = await _ai_body(request)
+    video_id = body.get("video_id")
+    if not isinstance(video_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", video_id):
+        raise HTTPException(400, "That track could not be identified. Retry.")
+    title = body.get("title") if isinstance(body.get("title"), str) else ""
+    artist = body.get("artist") if isinstance(body.get("artist"), str) else ""
+    _ai_key_or_409()
+    from starlette.concurrency import run_in_threadpool
+
+    def work():
+        try:
+            found = lyrics(video_id)
+        except HTTPException:
+            raise HTTPException(502, "Lyrics could not be loaded for this track. Retry.")
+        text = found.get("lyrics") if isinstance(found, dict) else None
+        if not text and isinstance(found, dict) and found.get("synced"):
+            text = "\n".join(
+                str(line.get("text") or "")
+                for line in found["synced"]
+                if isinstance(line, dict) and line.get("text")
+            ).strip()
+        if not text:
+            raise HTTPException(
+                404, "No lyrics found for this track, so there is nothing to explain yet.")
+
+        def ask():
+            return _ai_call(
+                _gemini.insight_prompt(title[:200], artist[:200], text),
+                _gemini.validate_insight,
+            )
+
+        return cached(f"ai:insight:{video_id}", 7 * 24 * 3600, ask)
+
+    return await run_in_threadpool(work)
+
+
+@app.post("/ai/next")
+async def ai_next(request: Request):
+    if _gemini is None:
+        _ai_unavailable()
+    body = await _ai_body(request)
+    current = body.get("current")
+    if not isinstance(current, dict) \
+            or not isinstance(current.get("title"), str) or not current["title"].strip() \
+            or not isinstance(current.get("artist"), str) or not current["artist"].strip():
+        raise HTTPException(400, "Play a song first, then smart picks can follow it.")
+    recent = body.get("recent") if isinstance(body.get("recent"), list) else []
+    likes_in = body.get("likes") if isinstance(body.get("likes"), list) else []
+    from starlette.concurrency import run_in_threadpool
+
+    def work():
+        picked = _ai_call(
+            _gemini.next_prompt(current, recent[:20], likes_in[:20]),
+            _gemini.validate_next,
+        )
+        tracks_out, missed = _resolve_songs(picked["tracks"], with_reason=True)
+        return {"tracks": tracks_out, "missed": missed}
+
+    return await run_in_threadpool(work)
 
 
 # --- Linux web app (static frontend, same origin) ------------------------------

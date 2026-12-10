@@ -37,8 +37,8 @@ android {
         applicationId = "com.arzx.music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 34
-        versionName = "0.6.29"
+        versionCode = 35
+        versionName = "0.6.30"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -103,4 +103,6 @@ dependencies {
     // On-device YouTube Music search + stream extraction (no backend).
     // GPL-3.0, fine for this personal build.
     implementation("com.github.teamnewpipe:NewPipeExtractor:v0.26.5")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

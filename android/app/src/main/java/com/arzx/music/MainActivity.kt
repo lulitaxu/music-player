@@ -952,6 +952,7 @@ class MainActivity : Activity() {
      *  independent source calls run concurrently here instead of
      *  summing their round trips on the single-thread [executor]. */
     private val fetchPool = Executors.newFixedThreadPool(4)
+    private val geminiExecutor = Executors.newSingleThreadExecutor()
     private val tracks = mutableListOf<Track>()
     private var player: EnginePlayer? = null
     private var current: Track? = null
@@ -1033,6 +1034,15 @@ class MainActivity : Activity() {
     private var playOrder: List<Int> = emptyList()
     private var smartBusy = false
     private val smartPickKeys = HashSet<String>()
+    private var geminiSmartBusy = false
+    private var smartPicks: List<Pair<Track, String>> = emptyList()
+    private var smartPicksLoading = false
+    private var smartPicksNote: String? = null
+    private var smartPicksNoteAction: String? = null
+    private var smartPicksForKey: String? = null
+    private var smartPicksToken = 0
+    private var lastGeminiAutoMs = 0L
+    private var lastGeminiAutoSeedKey: String? = null
     private var queueItemsRef: MutableList<QueueItem>? = null
     private var queueTouchHelper: ItemTouchHelper? = null
     /** Built-in EQ (0.6.8): owns the audiofx effects riding the
@@ -1256,6 +1266,10 @@ class MainActivity : Activity() {
     private var lyricsLoading = false
     /** Track the lyrics overlay is showing (offset controls act on it). */
     private var lyricsTrack: Track? = null
+    private lateinit var lyricsInsightBox: LinearLayout
+    private var lyricsInsightKey: String? = null
+    private var lyricsInsightToken = 0
+    private var lyricsInsightLoading = false
     /** The running lyrics auto-scroll animator (0.6.9): at most
      *  one exists; a user touch on the lyrics scroll cancels it
      *  so the highlight never fights the reader's finger. */
@@ -2964,6 +2978,9 @@ class MainActivity : Activity() {
                     content.addView(playlistCardRow(myPlaylists))
                     any = true
                 }
+                content.addView(sectionTitle("Smart features"))
+                content.addView(vibePlaylistCard())
+                any = true
                 if (addMadeForYouSection(gen, mode)) any = true
                 if (!any) {
                     if (isOffline()) {
@@ -3628,6 +3645,637 @@ class MainActivity : Activity() {
             }
         }
         return true
+    }
+
+    private fun vibePlaylistCard(): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = solidBg(16f, surface)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            isClickable = true
+            contentDescription = "Vibe playlist"
+            setOnClickListener { showVibePlaylist() }
+        }
+        val disc = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.argb(46, Color.red(accent), Color.green(accent), Color.blue(accent)))
+                shape = GradientDrawable.OVAL
+            }
+        }
+        disc.addView(
+            icon(R.drawable.ic_sparkle, accent),
+            FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER)
+        )
+        card.addView(disc, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val text = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), 0, dp(8), 0)
+        }
+        text.addView(label("Vibe playlist", 16.5f, Color.WHITE, semiboldTf))
+        text.addView(
+            label(
+                if (GeminiStore.hasKey(this)) {
+                    "Describe a mood and Gemini builds the playlist"
+                } else {
+                    "Add your Gemini key to build playlists from a mood"
+                },
+                13.5f, white50
+            )
+        )
+        card.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(label("›", 22f, white50))
+        MotionPress.attach(card, primary = false) { springsOff() }
+        return card
+    }
+
+    private fun showGeminiKeyDialog() {
+        val hasKey = GeminiStore.hasKey(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(14), dp(24), dp(4))
+        }
+        box.addView(
+            label(
+                "Smart features use your own Gemini key from Google AI Studio. " +
+                    "It is encrypted and stored only on this device, and sent only to Google when a feature runs.",
+                13.5f, white50
+            )
+        )
+        val input = EditText(this).apply {
+            hint = if (hasKey) "Paste a new key to replace the saved one" else "Paste your Gemini key"
+            setTextColor(Color.WHITE)
+            setHintTextColor(white50)
+            typeface = regularTf
+            setTextSize(15.5f)
+            background = solidBg(10f, surface2)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            filters = arrayOf(InputFilter.LengthFilter(200))
+            isSingleLine = true
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+        val inputLp = LinearLayout.LayoutParams(-1, -2)
+        inputLp.topMargin = dp(14)
+        inputLp.bottomMargin = dp(8)
+        box.addView(input, inputLp)
+        val builder = android.app.AlertDialog.Builder(this)
+            .setTitle("Gemini API key")
+            .setView(box)
+            .setPositiveButton("Save", null)
+            .setNegativeButton("Cancel", null)
+        if (hasKey) {
+            builder.setNeutralButton("Remove") { _, _ ->
+                GeminiStore.clearKey(this)
+                retainedRoots.remove("Home")
+                Toast.makeText(this, "Gemini key removed", Toast.LENGTH_SHORT).show()
+                showSettings()
+            }
+        }
+        val dialog = builder.create()
+        dialog.setOnDismissListener { input.setText("") }
+        dialog.show()
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val key = input.text?.toString()?.trim().orEmpty()
+            if (key.isEmpty()) {
+                Toast.makeText(this, "Paste your Gemini key first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (!GeminiStore.setKey(this, key)) {
+                Toast.makeText(
+                    this, "Couldn't save the key on this device", Toast.LENGTH_LONG
+                ).show()
+                return@setOnClickListener
+            }
+            retainedRoots.remove("Home")
+            dialog.dismiss()
+            Toast.makeText(this, "Gemini key saved", Toast.LENGTH_SHORT).show()
+            showSettings()
+        }
+    }
+
+    private fun geminiErrorCopy(result: GeminiResult<*>): String = when (result) {
+        is GeminiResult.RateLimited ->
+            "Gemini is rate limiting your key right now. Wait a minute and try again."
+        is GeminiResult.Network ->
+            "Couldn't reach Gemini. Check your connection and try again."
+        else ->
+            "Gemini sent back something we couldn't use. Try again, or check your key in Settings."
+    }
+
+    private fun normalizeSongMatch(raw: String): String =
+        raw.lowercase().replace(Regex("[^\\p{L}\\p{N} ]"), " ")
+            .replace(Regex("\\s+"), " ").trim()
+
+    private fun bestSongMatch(title: String, artist: String, candidates: List<Track>): Track? {
+        val pickTitle = normalizeSongMatch(title)
+        val pickArtist = normalizeSongMatch(artist)
+        if (pickTitle.isEmpty()) return null
+        val pickTokens = pickTitle.split(" ").filter { it.isNotEmpty() }.toSet()
+        val penaltyWords = listOf(
+            "karaoke", "instrumental", "cover", "tribute",
+            "sped up", "slowed", "nightcore", "remix"
+        )
+        var best: Track? = null
+        var bestScore = Int.MIN_VALUE
+        for (candidate in candidates) {
+            val candTitle = normalizeSongMatch(candidate.title)
+            val candArtist = normalizeSongMatch(candidate.artist)
+            if (candTitle.isEmpty()) continue
+            val candTokens = candTitle.split(" ").filter { it.isNotEmpty() }.toSet()
+            val overlap = pickTokens.count { it in candTokens }
+            val contained = " $candTitle ".contains(" $pickTitle ") ||
+                " $pickTitle ".contains(" $candTitle ")
+            val titleMatches = candTitle == pickTitle || contained ||
+                (pickTokens.size == 1 && overlap == 1) ||
+                (pickTokens.size >= 2 && overlap * 2 >= pickTokens.size)
+            if (!titleMatches) continue
+            var score = 0
+            if (candTitle == pickTitle) score += 6
+            else if (contained) score += 4
+            score += overlap * 3 / pickTokens.size.coerceAtLeast(1)
+            if (pickArtist.isNotEmpty() && candArtist.isNotEmpty()) {
+                if (candArtist.contains(pickArtist) || pickArtist.contains(candArtist)) {
+                    score += 3
+                } else {
+                    val artistTokens = pickArtist.split(" ").filter { it.isNotEmpty() }
+                    if (artistTokens.any { it.length > 2 && candArtist.contains(it) }) score += 1
+                }
+            }
+            for (word in penaltyWords) {
+                if (" $candTitle ".contains(" $word ") &&
+                    !" $pickTitle ".contains(" $word ")
+                ) {
+                    score -= 2
+                }
+            }
+            if (candidate.duration in 1..44 || candidate.duration > 900) score -= 2
+            if (score > bestScore) {
+                bestScore = score
+                best = candidate
+            }
+        }
+        return best
+    }
+
+    private fun resolveSongPicks(
+        picks: List<Pair<String, String>>
+    ): List<Pair<Int, Track>> {
+        val futures = picks.mapIndexed { index, pick ->
+            try {
+                fetchPool.submit(java.util.concurrent.Callable<Pair<Int, Track>?> {
+                    try {
+                        val found = YoutubeSource.searchSongs("${pick.first} ${pick.second}", 5)
+                        bestSongMatch(pick.first, pick.second, found.tracks)
+                            ?.let { index to it }
+                    } catch (_: Throwable) {
+                        null
+                    }
+                })
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        val seen = HashSet<String>()
+        val resolved = ArrayList<Pair<Int, Track>>()
+        for (future in futures) {
+            val hit = try {
+                future?.get(45, java.util.concurrent.TimeUnit.SECONDS)
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            if (seen.add(trackKey(hit.second))) resolved.add(hit)
+        }
+        return resolved
+    }
+
+    private fun showVibePlaylist() {
+        pushNav("vibe") { showVibePlaylist() }
+        generation++
+        val gen = generation
+        beginScreen("Vibe playlist", showAvatar = false)
+        content.addView(
+            label(
+                "Describe a mood, a place, a memory. Gemini picks the songs.",
+                14f, white50
+            ).apply {
+                val lp = LinearLayout.LayoutParams(-1, -2)
+                lp.topMargin = dp(6)
+                layoutParams = lp
+            }
+        )
+        val input = EditText(this).apply {
+            hint = "Rainy night drive, old Bollywood, lofi focus..."
+            setTextColor(Color.WHITE)
+            setHintTextColor(white50)
+            typeface = regularTf
+            setTextSize(16f)
+            background = solidBg(14f, surface2)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            filters = arrayOf(InputFilter.LengthFilter(200))
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_DONE
+        }
+        val inputLp = LinearLayout.LayoutParams(-1, -2)
+        inputLp.topMargin = dp(16)
+        content.addView(input, inputLp)
+        lateinit var generateBtn: TextView
+        val resultsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        var token = 0
+        var savedPlaylistId: String? = null
+        var generateRef: (String) -> Unit = {}
+
+        fun setBusy(busy: Boolean) {
+            input.isEnabled = !busy
+            generateBtn.isClickable = !busy
+            generateBtn.alpha = if (busy) 0.5f else 1f
+            generateBtn.text = if (busy) "Building..." else "Generate playlist"
+        }
+
+        fun renderSetup() {
+            clearSkeletons()
+            resultsBox.removeAllViews()
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = solidBg(16f, surface)
+                setPadding(dp(18), dp(18), dp(18), dp(18))
+            }
+            val cardLp = LinearLayout.LayoutParams(-1, -2)
+            cardLp.topMargin = dp(20)
+            card.layoutParams = cardLp
+            card.addView(icon(R.drawable.ic_sparkle, accent), LinearLayout.LayoutParams(dp(28), dp(28)))
+            val title = label("Add your Gemini key", 17f, Color.WHITE, semiboldTf)
+            val titleLp = LinearLayout.LayoutParams(-1, -2)
+            titleLp.topMargin = dp(10)
+            card.addView(title, titleLp)
+            card.addView(
+                label(
+                    "Vibe playlists run on your own Gemini key. It is stored only on this device.",
+                    14f, white50
+                )
+            )
+            val openBtn = pillButton("Open Settings", filled = true) {
+                setActiveTab("Settings")
+                showSettings()
+            }
+            val openLp = LinearLayout.LayoutParams(dp(168), dp(46))
+            openLp.topMargin = dp(14)
+            card.addView(openBtn, openLp)
+            resultsBox.addView(card)
+        }
+
+        fun renderIdle() {
+            clearSkeletons()
+            resultsBox.removeAllViews()
+            val scroll = HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                clipToPadding = false
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(16), 0, dp(2))
+            }
+            val examples = listOf(
+                "Rainy evening in Dhaka",
+                "Gym PR energy",
+                "90s Bollywood romance",
+                "Focus, no lyrics",
+                "Late night drive"
+            )
+            for (example in examples) {
+                row.addView(modeChip(example, false) {
+                    input.setText(example)
+                    input.setSelection(example.length)
+                })
+            }
+            scroll.addView(row)
+            resultsBox.addView(scroll)
+        }
+
+        fun renderError(copy: String, vibe: String) {
+            clearSkeletons()
+            resultsBox.removeAllViews()
+            val msg = label(copy, 15f, white75)
+            val msgLp = LinearLayout.LayoutParams(-1, -2)
+            msgLp.topMargin = dp(22)
+            resultsBox.addView(msg, msgLp)
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val rowLp = LinearLayout.LayoutParams(-2, -2)
+            rowLp.topMargin = dp(16)
+            row.layoutParams = rowLp
+            row.addView(retryButton { generateRef(vibe) })
+            resultsBox.addView(row)
+        }
+
+        fun renderResults(name: String, tracks: List<Track>, unresolved: Int) {
+            clearSkeletons()
+            resultsBox.removeAllViews()
+            val title = label(name, 22f, Color.WHITE, boldTf)
+            val titleLp = LinearLayout.LayoutParams(-1, -2)
+            titleLp.topMargin = dp(24)
+            resultsBox.addView(title, titleLp)
+            resultsBox.addView(
+                label("${tracks.size} tracks · built by Gemini from your vibe", 13f, white50)
+            )
+            if (unresolved > 0) {
+                resultsBox.addView(
+                    statusLine(
+                        if (unresolved == 1) {
+                            "Couldn't find 1 of the suggested tracks."
+                        } else {
+                            "Couldn't find $unresolved of the suggested tracks."
+                        }
+                    )
+                )
+            }
+            val actions = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            val actionsLp = LinearLayout.LayoutParams(-1, -2)
+            actionsLp.topMargin = dp(16)
+            actionsLp.bottomMargin = dp(8)
+            actions.layoutParams = actionsLp
+            val playAll = pillButton("Play all", filled = true) {
+                setPlayContext("Vibe playlist", name)
+                setQueue(tracks)
+                play(tracks.first())
+            }
+            actions.addView(playAll, LinearLayout.LayoutParams(0, dp(48), 1f))
+            val saveBtn = pillButton("Save playlist", filled = false) {
+                val existing = savedPlaylistId
+                if (existing != null) {
+                    showPlaylist(existing)
+                } else {
+                    val playlist = Playlists.create(this@MainActivity, name)
+                    Playlists.setTracks(this@MainActivity, playlist.id, tracks)
+                    savedPlaylistId = playlist.id
+                    refreshLibraryAfterMutation()
+                    Toast.makeText(
+                        this@MainActivity, "Saved to your playlists", Toast.LENGTH_SHORT
+                    ).show()
+                    showPlaylist(playlist.id)
+                }
+            }
+            val saveLp = LinearLayout.LayoutParams(0, dp(48), 1f)
+            saveLp.marginStart = dp(12)
+            actions.addView(saveBtn, saveLp)
+            resultsBox.addView(actions)
+            addRowsChunked(
+                tracks, resultsBox,
+                queueContext = tracks,
+                contextLabel = "Vibe playlist" to name,
+                alive = { gen == generation }
+            )
+        }
+
+        generateRef = generate@{ vibe ->
+            if (!GeminiStore.hasKey(this)) {
+                renderSetup()
+                return@generate
+            }
+            savedPlaylistId = null
+            val myToken = ++token
+            setBusy(true)
+            clearSkeletons()
+            resultsBox.removeAllViews()
+            val status = label("Asking Gemini for songs...", 14f, white50)
+            val statusLp = LinearLayout.LayoutParams(-1, -2)
+            statusLp.topMargin = dp(22)
+            statusLp.bottomMargin = dp(8)
+            resultsBox.addView(status, statusLp)
+            skelRows(resultsBox, 5)
+            geminiExecutor.execute {
+                val result = Gemini.vibePlaylist(this@MainActivity, vibe)
+                var resolved: List<Track> = emptyList()
+                var unresolved = 0
+                if (result is GeminiResult.Ok) {
+                    val picks = result.value.tracks.map { it.title to it.artist }
+                    resolved = resolveSongPicks(picks).map { it.second }
+                    unresolved = picks.size - resolved.size
+                }
+                runOnUiThread {
+                    if (gen != generation || myToken != token) return@runOnUiThread
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    setBusy(false)
+                    when (result) {
+                        is GeminiResult.Ok -> {
+                            if (resolved.isEmpty()) {
+                                renderError(
+                                    "Gemini suggested songs, but none of them could be found. Try a different vibe.",
+                                    vibe
+                                )
+                            } else {
+                                val name = result.value.name.ifEmpty { vibe.take(40) }
+                                renderResults(name, resolved, unresolved)
+                            }
+                        }
+                        is GeminiResult.NoKey -> renderSetup()
+                        else -> renderError(geminiErrorCopy(result), vibe)
+                    }
+                }
+            }
+        }
+
+        generateBtn = pillButton("Generate playlist", filled = true) {
+            val vibe = input.text?.toString()?.trim().orEmpty()
+            if (vibe.isEmpty()) {
+                Toast.makeText(this, "Describe the vibe first", Toast.LENGTH_SHORT).show()
+            } else {
+                generateRef(vibe)
+            }
+        }
+        val generateLp = LinearLayout.LayoutParams(-1, dp(50))
+        generateLp.topMargin = dp(12)
+        content.addView(generateBtn, generateLp)
+        content.addView(resultsBox)
+        input.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                val vibe = input.text?.toString()?.trim().orEmpty()
+                if (vibe.isNotEmpty()) generateRef(vibe)
+                true
+            } else {
+                false
+            }
+        }
+        if (GeminiStore.hasKey(this)) {
+            renderIdle()
+        } else {
+            input.isEnabled = false
+            input.alpha = 0.5f
+            generateBtn.isClickable = false
+            generateBtn.alpha = 0.5f
+            renderSetup()
+        }
+    }
+
+    private fun smartSuggestionsOn(): Boolean =
+        getPreferences(MODE_PRIVATE).getBoolean("setting_Smart suggestions", false)
+
+    private fun likedArtistsSnapshot(): List<String> {
+        val artists = LinkedHashSet<String>()
+        Favorites.liked(this).forEach { track ->
+            val artist = track.artist.trim()
+            if (artist.isNotEmpty()) artists.add(artist)
+        }
+        PlayHistory.topArtists(this, 10).forEach { artists.add(it.first) }
+        return artists.take(10)
+    }
+
+    private fun fetchSmartPicks() {
+        val seed = current ?: run {
+            Toast.makeText(this, "Play something first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (geminiSmartBusy) {
+            Toast.makeText(this, "Smart picks are already on the way", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!GeminiStore.hasKey(this)) {
+            smartPicks = emptyList()
+            smartPicksLoading = false
+            smartPicksForKey = trackKey(seed)
+            smartPicksNote = "Add your Gemini key in Settings to use smart picks."
+            smartPicksNoteAction = "Open Settings"
+            showQueue()
+            return
+        }
+        val myToken = ++smartPicksToken
+        geminiSmartBusy = true
+        smartPicksLoading = true
+        smartPicks = emptyList()
+        smartPicksNote = null
+        smartPicksNoteAction = null
+        smartPicksForKey = trackKey(seed)
+        showQueue()
+        val recent = ArrayList(recentTracks)
+        geminiExecutor.execute {
+            val result = Gemini.smartNext(
+                this@MainActivity, seed, recent, likedArtistsSnapshot()
+            )
+            var resolved: List<Pair<Track, String>> = emptyList()
+            if (result is GeminiResult.Ok) {
+                val picks = result.value.map { it.title to it.artist }
+                resolved = resolveSongPicks(picks).map { hit ->
+                    hit.second to result.value[hit.first].reason
+                }
+            }
+            runOnUiThread {
+                geminiSmartBusy = false
+                if (myToken != smartPicksToken) return@runOnUiThread
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                smartPicksLoading = false
+                if (current?.let { trackKey(it) } != trackKey(seed)) {
+                    smartPicks = emptyList()
+                    smartPicksNote = null
+                    smartPicksNoteAction = null
+                    smartPicksForKey = null
+                } else when (result) {
+                    is GeminiResult.Ok -> {
+                        val inQueue = queue.map { trackKey(it) }.toHashSet()
+                        val fresh = resolved.filter { trackKey(it.first) !in inQueue }
+                        if (fresh.isEmpty()) {
+                            smartPicks = emptyList()
+                            smartPicksNote = "Couldn't find those songs. Try again."
+                            smartPicksNoteAction = "Retry"
+                        } else {
+                            smartPicks = fresh
+                            smartPicksNote = null
+                            smartPicksNoteAction = null
+                        }
+                    }
+                    is GeminiResult.NoKey -> {
+                        smartPicks = emptyList()
+                        smartPicksNote = "Add your Gemini key in Settings to use smart picks."
+                        smartPicksNoteAction = "Open Settings"
+                    }
+                    else -> {
+                        smartPicks = emptyList()
+                        smartPicksNote = geminiErrorCopy(result)
+                        smartPicksNoteAction = "Retry"
+                    }
+                }
+                if (::queueOverlay.isInitialized &&
+                    queueOverlay.visibility == View.VISIBLE
+                ) {
+                    showQueue()
+                }
+            }
+        }
+    }
+
+    private fun maybeGeminiSmartTopUp(seed: Track, force: Boolean = false) {
+        if (!smartSuggestionsOn() || geminiSmartBusy || smartShuffleOn()) return
+        if (!GeminiStore.hasKey(this)) return
+        val pos = currentOrderPos()
+        if (pos < 0) return
+        if (playOrder.size - pos - 1 >= 2) return
+        val now = System.currentTimeMillis()
+        val seedKey = trackKey(seed)
+        if (!force && seedKey == lastGeminiAutoSeedKey && now - lastGeminiAutoMs < 600_000L) return
+        if (!force && now - lastGeminiAutoMs < 30_000L) return
+        lastGeminiAutoMs = now
+        lastGeminiAutoSeedKey = seedKey
+        geminiSmartBusy = true
+        val token = playToken
+        val recent = ArrayList(recentTracks)
+        geminiExecutor.execute {
+            val result = Gemini.smartNext(
+                this@MainActivity, seed, recent, likedArtistsSnapshot()
+            )
+            var resolved: List<Track> = emptyList()
+            if (result is GeminiResult.Ok) {
+                val picks = result.value.map { it.title to it.artist }
+                resolved = resolveSongPicks(picks).map { it.second }
+            }
+            runOnUiThread {
+                geminiSmartBusy = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (token != playToken ||
+                    current?.let { trackKey(it) } != seedKey
+                ) {
+                    current?.let { maybeGeminiSmartTopUp(it, force = true) }
+                    return@runOnUiThread
+                }
+                if (!smartSuggestionsOn() || result !is GeminiResult.Ok) {
+                    return@runOnUiThread
+                }
+                val inQueue = queue.map { trackKey(it) }.toHashSet()
+                val fresh = resolved.filter { trackKey(it) !in inQueue }.take(5)
+                if (fresh.isEmpty()) return@runOnUiThread
+                val startIdx = queue.size
+                queue = queue + fresh
+                val newOrder = playOrder.toMutableList()
+                fresh.indices.forEach { newOrder.add(startIdx + it) }
+                playOrder = newOrder
+                fresh.forEach { smartPickKeys.add(trackKey(it)) }
+                if (::queueOverlay.isInitialized &&
+                    queueOverlay.visibility == View.VISIBLE
+                ) {
+                    showQueue()
+                }
+            }
+        }
+    }
+
+    private fun addSmartPick(track: Track) {
+        smartPickKeys.add(trackKey(track))
+        smartPicks = smartPicks.filterNot { trackKey(it.first) == trackKey(track) }
+        appendToQueue(track)
+        showQueue()
+    }
+
+    private fun addAllSmartPicks() {
+        val picks = smartPicks
+        if (picks.isEmpty()) return
+        smartPicks = emptyList()
+        picks.forEach { pick ->
+            smartPickKeys.add(trackKey(pick.first))
+            appendToQueue(pick.first, announce = false)
+        }
+        Toast.makeText(this, "Added ${picks.size} to queue", Toast.LENGTH_SHORT).show()
+        showQueue()
     }
 
     // ---------------------------------------------------------------- search
@@ -4945,6 +5593,33 @@ class MainActivity : Activity() {
         )
         content.addView(setting("Compact mini-player", false))
         content.addView(setting("Reduce motion", false))
+
+        content.addView(settingsGroupHeader("Smart features"))
+        content.addView(
+            label(
+                "Vibe playlists, lyrics insight and smart picks run on your own Gemini key. " +
+                    "The key is stored only on this device and sent only to Google when a feature runs.",
+                13f, white50
+            ).apply { setPadding(0, 0, 0, dp(6)) }
+        )
+        content.addView(
+            settingsRow(
+                "Gemini API key",
+                if (GeminiStore.hasKey(this)) "Saved on this device" else "Not set",
+                iconRes = R.drawable.ic_sparkle,
+                iconTint = accent
+            ) { showGeminiKeyDialog() }
+        )
+        content.addView(setting("Smart suggestions", false) { on ->
+            if (on) current?.let { maybeGeminiSmartTopUp(it) }
+        })
+        content.addView(
+            label(
+                "When the queue runs low, Gemini picks what plays next. " +
+                    "Smart Shuffle takes over while it is on.",
+                12.5f, white50
+            ).apply { setPadding(dp(38), 0, 0, dp(10)) }
+        )
 
         content.addView(settingsGroupHeader("About"))
         content.addView(ImageView(this).apply {
@@ -7363,6 +8038,7 @@ class MainActivity : Activity() {
         refreshPlaybackUi()
         val token = ++playToken
         maybeSmartTopUp(track)
+        maybeGeminiSmartTopUp(track)
         // The outgoing player must never fire completion/error into
         // the NEW track's session (it would advance the queue or
         // print a stale error). Retire it up front (every callback
@@ -9210,7 +9886,7 @@ class MainActivity : Activity() {
      *  queue list, but its PLAY position is after the current track and
      *  any already manually queued tracks, before the source
      *  continuation (Spotify's Next in Queue rule). */
-    private fun appendToQueue(track: Track) {
+    private fun appendToQueue(track: Track, announce: Boolean = true) {
         if (queue.isEmpty()) {
             setQueue(listOf(track))
         } else {
@@ -9224,7 +9900,7 @@ class MainActivity : Activity() {
             newOrder.add(insertAt, newIndex)
             playOrder = newOrder
         }
-        Toast.makeText(this, "Added to queue", Toast.LENGTH_SHORT).show()
+        if (announce) Toast.makeText(this, "Added to queue", Toast.LENGTH_SHORT).show()
     }
 
     /**
@@ -12416,6 +13092,20 @@ class MainActivity : Activity() {
         }
         headTexts.addView(lyricsArtist)
         head.addView(headTexts, LinearLayout.LayoutParams(0, -2, 1f))
+        val insightBtn = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            isClickable = true
+            contentDescription = "Lyrics insight"
+            setOnClickListener { onLyricsInsightTap() }
+        }
+        insightBtn.addView(icon(R.drawable.ic_sparkle, accent), LinearLayout.LayoutParams(dp(18), dp(18)))
+        val insightLabel = label("Insight", 15f, accent, mediumTf)
+        val insightLabelLp = LinearLayout.LayoutParams(-2, -2)
+        insightLabelLp.marginStart = dp(5)
+        insightBtn.addView(insightLabel, insightLabelLp)
+        head.addView(insightBtn)
         val done = label("Done", 16f, accent, mediumTf).apply {
             setPadding(dp(10), dp(6), dp(10), dp(6))
             isClickable = true
@@ -12433,6 +13123,17 @@ class MainActivity : Activity() {
         val stLp = LinearLayout.LayoutParams(-1, -2)
         stLp.topMargin = dp(4)
         inner.addView(lyricsStatus, stLp)
+        lyricsInsightBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = solidBg(16f, Color.argb(120, 0, 0, 0))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            visibility = View.GONE
+        }
+        val insightLp = LinearLayout.LayoutParams(-1, -2)
+        insightLp.topMargin = dp(12)
+        inner.addView(lyricsInsightBox, insightLp)
+        lyricsInsightKey = null
+        lyricsInsightLoading = false
         val scrollWrap = FrameLayout(this)
         val wLp = LinearLayout.LayoutParams(-1, 0, 1f)
         wLp.topMargin = dp(10)
@@ -12485,6 +13186,186 @@ class MainActivity : Activity() {
         updateLyricsHighlight()
         npLyricIdx = -2
         updateNpLyricLine()
+    }
+
+    private fun onLyricsInsightTap() {
+        val track = lyricsTrack ?: current ?: return
+        if (!::lyricsInsightBox.isInitialized) return
+        if (lyricsInsightLoading) return
+        if (lyricsInsightKey == trackKey(track) &&
+            lyricsInsightBox.visibility == View.VISIBLE
+        ) {
+            lyricsInsightBox.visibility = View.GONE
+            return
+        }
+        fetchLyricsInsight(track)
+    }
+
+    private fun renderInsightMessage(copy: String, action: String?, track: Track) {
+        lyricsInsightBox.removeAllViews()
+        lyricsInsightBox.visibility = View.VISIBLE
+        lyricsInsightBox.addView(label(copy, 14.5f, white75))
+        if (action != null) {
+            val btn = pillButton(action, filled = true) {
+                if (action == "Open Settings") {
+                    hideLyrics()
+                    hideNowPlaying()
+                    setActiveTab("Settings")
+                    showSettings()
+                } else {
+                    fetchLyricsInsight(track)
+                }
+            }
+            val btnLp = LinearLayout.LayoutParams(dp(168), dp(44))
+            btnLp.topMargin = dp(12)
+            lyricsInsightBox.addView(btn, btnLp)
+        }
+    }
+
+    private fun renderLyricsInsight(insight: LyricsInsight) {
+        lyricsInsightBox.removeAllViews()
+        lyricsInsightBox.visibility = View.VISIBLE
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        head.addView(icon(R.drawable.ic_sparkle, accent), LinearLayout.LayoutParams(dp(18), dp(18)))
+        val title = label("Insight", 14f, Color.WHITE, semiboldTf)
+        val titleLp = LinearLayout.LayoutParams(-2, -2)
+        titleLp.marginStart = dp(6)
+        head.addView(title, titleLp)
+        if (insight.mood.isNotEmpty()) {
+            val mood = label(insight.mood, 12.5f, accent, mediumTf).apply {
+                background = solidBg(
+                    999f,
+                    Color.argb(46, Color.red(accent), Color.green(accent), Color.blue(accent))
+                )
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+            }
+            val moodLp = LinearLayout.LayoutParams(-2, -2)
+            moodLp.marginStart = dp(10)
+            head.addView(mood, moodLp)
+        }
+        lyricsInsightBox.addView(head)
+        val meaning = label(insight.meaning, 15f, Color.WHITE)
+        val meaningLp = LinearLayout.LayoutParams(-1, -2)
+        meaningLp.topMargin = dp(8)
+        lyricsInsightBox.addView(meaning, meaningLp)
+        if (insight.themes.isNotEmpty()) {
+            val scroll = HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                clipToPadding = false
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(10), 0, dp(2))
+            }
+            for (theme in insight.themes) {
+                val chip = label(theme, 12.5f, white75, mediumTf).apply {
+                    background = solidBg(999f, Color.argb(36, 255, 255, 255))
+                    setPadding(dp(11), dp(5), dp(11), dp(5))
+                }
+                val chipLp = LinearLayout.LayoutParams(-2, -2)
+                chipLp.marginEnd = dp(8)
+                chip.layoutParams = chipLp
+                row.addView(chip)
+            }
+            scroll.addView(row)
+            lyricsInsightBox.addView(scroll)
+        }
+    }
+
+    private fun fetchLyricsInsight(track: Track) {
+        val key = trackKey(track)
+        if (!GeminiStore.hasKey(this)) {
+            lyricsInsightKey = key
+            renderInsightMessage(
+                "Lyrics insight runs on your own Gemini key. It is stored only on this device.",
+                "Open Settings",
+                track
+            )
+            return
+        }
+        val myToken = ++lyricsInsightToken
+        lyricsInsightKey = key
+        lyricsInsightLoading = true
+        lyricsInsightBox.removeAllViews()
+        lyricsInsightBox.visibility = View.VISIBLE
+        val loadingRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        loadingRow.addView(
+            ProgressBar(this).apply {
+                isIndeterminate = true
+                indeterminateTintList = ColorStateList.valueOf(accent)
+            },
+            LinearLayout.LayoutParams(dp(20), dp(20))
+        )
+        val loadingLabel = label("Reading the lyrics...", 14.5f, white75)
+        val loadingLp = LinearLayout.LayoutParams(-2, -2)
+        loadingLp.marginStart = dp(10)
+        loadingRow.addView(loadingLabel, loadingLp)
+        lyricsInsightBox.addView(loadingRow)
+        lyricsExecutor.execute {
+            val cached = GeminiInsightCache.get(this@MainActivity, key)
+            if (cached != null) {
+                runOnUiThread {
+                    if (myToken != lyricsInsightToken) return@runOnUiThread
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    lyricsInsightLoading = false
+                    if (lyricsTrack?.let { trackKey(it) } == key) {
+                        renderLyricsInsight(cached)
+                    }
+                }
+                return@execute
+            }
+            val data = try {
+                Lyrics.fetch(this@MainActivity, track)
+            } catch (_: Throwable) {
+                null
+            }
+            val synced = data?.synced
+            val lyricsText = when {
+                data == null || data.instrumental -> ""
+                synced != null -> synced.joinToString("\n") { it.text }
+                else -> data.plainLines.joinToString("\n")
+            }.trim()
+            if (lyricsText.isEmpty()) {
+                runOnUiThread {
+                    if (myToken != lyricsInsightToken) return@runOnUiThread
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    lyricsInsightLoading = false
+                    if (lyricsTrack?.let { trackKey(it) } == key) {
+                        renderInsightMessage(
+                            "No lyrics to read for this track yet.", null, track
+                        )
+                    }
+                }
+                return@execute
+            }
+            val result = Gemini.lyricsInsight(
+                this@MainActivity, track.title, track.artist, lyricsText
+            )
+            if (result is GeminiResult.Ok) {
+                GeminiInsightCache.put(this@MainActivity, key, result.value)
+            }
+            runOnUiThread {
+                if (myToken != lyricsInsightToken) return@runOnUiThread
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                lyricsInsightLoading = false
+                if (lyricsTrack?.let { trackKey(it) } != key) return@runOnUiThread
+                when (result) {
+                    is GeminiResult.Ok -> renderLyricsInsight(result.value)
+                    is GeminiResult.NoKey -> renderInsightMessage(
+                        "Lyrics insight runs on your own Gemini key. It is stored only on this device.",
+                        "Open Settings",
+                        track
+                    )
+                    else -> renderInsightMessage(geminiErrorCopy(result), "Retry", track)
+                }
+            }
+        }
     }
 
     private fun hideLyrics() {
@@ -12563,6 +13444,13 @@ class MainActivity : Activity() {
             return
         }
         lyricsKey = key
+        lyricsInsightToken++
+        lyricsInsightKey = null
+        lyricsInsightLoading = false
+        if (::lyricsInsightBox.isInitialized) {
+            lyricsInsightBox.removeAllViews()
+            lyricsInsightBox.visibility = View.GONE
+        }
         lyricsSyncedLines = emptyList()
         lyricsLineViews = emptyList()
         lyricsActiveLine = -2
@@ -12969,8 +13857,14 @@ class MainActivity : Activity() {
     private sealed class QueueItem {
         object Chips : QueueItem()
         data class Note(val text: String) : QueueItem()
-        data class Section(val title: String, val clear: Boolean) : QueueItem()
+        data class Section(
+            val title: String,
+            val clear: Boolean,
+            val addAll: Boolean = false
+        ) : QueueItem()
         data class Row(val track: Track, val isCurrent: Boolean, val queuePos: Int) : QueueItem()
+        data class Suggested(val track: Track, val reason: String) : QueueItem()
+        data class SmartNote(val text: String, val action: String?) : QueueItem()
     }
 
     private fun showQueue() {
@@ -13005,6 +13899,27 @@ class MainActivity : Activity() {
                 items.add(QueueItem.Section("Next Up", clear = false))
                 rest.forEach { qi -> items.add(QueueItem.Row(queue[qi], isCurrent = false, queuePos = qi)) }
             }
+        }
+        if (!smartPicksLoading &&
+            smartPicksForKey != null &&
+            smartPicksForKey != current?.let { trackKey(it) }
+        ) {
+            smartPicks = emptyList()
+            smartPicksNote = null
+            smartPicksNoteAction = null
+            smartPicksForKey = null
+        }
+        if (smartPicksLoading) {
+            items.add(QueueItem.Section("Suggested for you", clear = false))
+            items.add(QueueItem.SmartNote("Asking Gemini for picks...", null))
+        } else if (smartPicks.isNotEmpty()) {
+            items.add(QueueItem.Section("Suggested for you", clear = false, addAll = true))
+            smartPicks.forEach { pick ->
+                items.add(QueueItem.Suggested(pick.first, pick.second))
+            }
+        } else if (smartPicksNote != null) {
+            items.add(QueueItem.Section("Suggested for you", clear = false))
+            items.add(QueueItem.SmartNote(smartPicksNote!!, smartPicksNoteAction))
         }
         queueItemsRef = items
         queueRecycler.adapter = QueueAdapter(items)
@@ -13044,17 +13959,24 @@ class MainActivity : Activity() {
             is QueueItem.Note -> 1
             is QueueItem.Section -> 2
             is QueueItem.Row -> 3
+            is QueueItem.Suggested -> 4
+            is QueueItem.SmartNote -> 5
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder =
             when (viewType) {
                 0 -> {
+                    val scroll = HorizontalScrollView(this@MainActivity).apply {
+                        isHorizontalScrollBarEnabled = false
+                        clipToPadding = false
+                        layoutParams = RecyclerView.LayoutParams(-1, -2)
+                    }
                     val box = LinearLayout(this@MainActivity).apply {
                         orientation = LinearLayout.HORIZONTAL
                         setPadding(0, dp(10), 0, dp(2))
-                        layoutParams = RecyclerView.LayoutParams(-1, -2)
                     }
-                    object : RecyclerView.ViewHolder(box) {}
+                    scroll.addView(box)
+                    object : RecyclerView.ViewHolder(scroll) {}
                 }
                 1 -> {
                     val tv = label("", 15f, white50).apply {
@@ -13064,6 +13986,8 @@ class MainActivity : Activity() {
                     object : RecyclerView.ViewHolder(tv) {}
                 }
                 2 -> SectionHolder()
+                4 -> SuggestedHolder()
+                5 -> SmartNoteHolder()
                 else -> RowHolder()
             }
 
@@ -13072,10 +13996,17 @@ class MainActivity : Activity() {
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
             when (val item = items[position]) {
                 is QueueItem.Chips -> {
-                    val box = holder.itemView as LinearLayout
+                    val scroll = holder.itemView as HorizontalScrollView
+                    val box = scroll.getChildAt(0) as LinearLayout
                     box.removeAllViews()
                     box.addView(modeChip("Shuffle", shuffleOn) { toggleShuffle(); showQueue() })
                     box.addView(modeChip("Smart Shuffle", smartShuffleOn()) { toggleSmartShuffle(); showQueue() })
+                    box.addView(
+                        modeChip(
+                            "Smart picks",
+                            smartPicksLoading || smartPicks.isNotEmpty()
+                        ) { fetchSmartPicks() }
+                    )
                     val repeatText = when (repeatMode) {
                         1 -> "Repeat All"
                         2 -> "Repeat One"
@@ -13086,6 +14017,8 @@ class MainActivity : Activity() {
                 is QueueItem.Note -> (holder.itemView as TextView).text = item.text
                 is QueueItem.Section -> (holder as SectionHolder).bind(item)
                 is QueueItem.Row -> (holder as RowHolder).bind(item)
+                is QueueItem.Suggested -> (holder as SuggestedHolder).bind(item)
+                is QueueItem.SmartNote -> (holder as SmartNoteHolder).bind(item)
             }
         }
 
@@ -13107,7 +14040,6 @@ class MainActivity : Activity() {
             val clearView: TextView = label("Clear", 14.5f, accent, mediumTf).apply {
                 setPadding(dp(10), dp(4), dp(2), dp(4))
                 isClickable = true
-                setOnClickListener { clearManualQueue() }
             }
 
             init {
@@ -13118,7 +14050,12 @@ class MainActivity : Activity() {
 
             fun bind(item: QueueItem.Section) {
                 titleView.text = item.title
-                clearView.visibility = if (item.clear) View.VISIBLE else View.GONE
+                clearView.visibility =
+                    if (item.clear || item.addAll) View.VISIBLE else View.GONE
+                clearView.text = if (item.addAll) "Add all" else "Clear"
+                clearView.setOnClickListener {
+                    if (item.addAll) addAllSmartPicks() else clearManualQueue()
+                }
             }
         }
 
@@ -13204,6 +14141,102 @@ class MainActivity : Activity() {
                 } else {
                     itemView.rippleRect()
                 }
+            }
+        }
+
+        inner class SuggestedHolder : RecyclerView.ViewHolder(
+            LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(8), 0, dp(8))
+                layoutParams = RecyclerView.LayoutParams(-1, -2)
+            }
+        ) {
+            val img: ImageView = ImageView(this@MainActivity).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                roundedClip(this, 8)
+            }
+            val titleView: TextView = label("", 16f, Color.WHITE, mediumTf).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val artistView: TextView = label("", 14f, white50).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val reasonView: TextView = label("", 12.5f, accent, mediumTf).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(2), 0, 0)
+            }
+            val addView: ImageView = icon(R.drawable.ic_add_circle, accent).apply {
+                setPadding(dp(6), dp(6), dp(6), dp(6))
+                contentDescription = "Add to queue"
+                setOnClickListener { boundTrack?.let { addSmartPick(it) } }
+            }
+            var boundTrack: Track? = null
+
+            init {
+                val row = itemView as LinearLayout
+                row.addView(img, LinearLayout.LayoutParams(dp(46), dp(46)))
+                val text = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), 0, dp(8), 0)
+                }
+                text.addView(titleView)
+                text.addView(artistView)
+                text.addView(reasonView)
+                row.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(addView, LinearLayout.LayoutParams(dp(40), dp(40)))
+            }
+
+            fun bind(item: QueueItem.Suggested) {
+                boundTrack = item.track
+                titleView.text = item.track.title
+                artistView.text = item.track.artist
+                reasonView.text = item.reason
+                reasonView.visibility = if (item.reason.isEmpty()) View.GONE else View.VISIBLE
+                ArtworkLoader.load(
+                    item.track.artworkSmall ?: item.track.artworkLarge, img, null, dp(46)
+                )
+            }
+        }
+
+        inner class SmartNoteHolder : RecyclerView.ViewHolder(
+            LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(6), 0, dp(10))
+                layoutParams = RecyclerView.LayoutParams(-1, -2)
+            }
+        ) {
+            val noteView: TextView = label("", 14.5f, white50)
+            val actionView: TextView = label("", 14.5f, accent, mediumTf).apply {
+                setPadding(0, dp(8), dp(16), dp(6))
+                isClickable = true
+            }
+            var boundAction: String? = null
+
+            init {
+                val box = itemView as LinearLayout
+                box.addView(noteView)
+                box.addView(actionView)
+                actionView.setOnClickListener {
+                    if (boundAction == "Open Settings") {
+                        hideQueue()
+                        hideNowPlaying()
+                        setActiveTab("Settings")
+                        showSettings()
+                    } else {
+                        fetchSmartPicks()
+                    }
+                }
+            }
+
+            fun bind(item: QueueItem.SmartNote) {
+                noteView.text = item.text
+                boundAction = item.action
+                actionView.text = item.action ?: ""
+                actionView.visibility = if (item.action == null) View.GONE else View.VISIBLE
             }
         }
     }
@@ -13381,6 +14414,7 @@ class MainActivity : Activity() {
         "Glass effects" -> R.drawable.ic_glass
         "Compact mini-player" -> R.drawable.ic_compact
         "Reduce motion" -> R.drawable.ic_motion
+        "Smart suggestions" -> R.drawable.ic_sparkle
         else -> null
     }
 
@@ -14106,6 +15140,7 @@ class MainActivity : Activity() {
         statsExecutor.shutdownNow()
         gaplessExecutor.shutdownNow()
         fetchPool.shutdownNow()
+        geminiExecutor.shutdownNow()
         super.onDestroy()
     }
 }

@@ -60,6 +60,38 @@ async function apiPost(path) {
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
+async function apiJson(method, path, body) {
+  await tokenReady;
+  const r = await fetch(path, {
+    method,
+    headers: { ...authHeaders(), "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!r.ok) {
+    let msg = "That did not go through. Check your connection and retry.";
+    try {
+      const d = await r.json();
+      if (d && typeof d.detail === "string" && d.detail) msg = d.detail;
+    } catch {}
+    const err = new Error(msg);
+    err.status = r.status;
+    throw err;
+  }
+  return r.json();
+}
+function apiPostJson(path, body) { return apiJson("POST", path, body); }
+function apiDelete(path) { return apiJson("DELETE", path); }
+let aiConfiguredCache = null;
+async function aiConfigured(force = false) {
+  if (!force && aiConfiguredCache !== null) return aiConfiguredCache;
+  try {
+    const d = await api("/ai/status");
+    aiConfiguredCache = !!(d && d.configured);
+    return aiConfiguredCache;
+  } catch {
+    return false;
+  }
+}
 let toastTimer = null;
 let toastHideTimer = null;
 function toast(msg) {
@@ -411,9 +443,26 @@ async function smartTopUp(seed) {
   if (player.smartBusy || !seed || seed.source === "local") return;
   player.smartBusy = true;
   try {
-    const r = await api(`/radio?video_id=${encodeURIComponent(seed.id)}`);
     const inQueue = new Set(player.queue.map((t) => t.id));
-    const fresh = (r.results || []).filter((t) => !inQueue.has(t.id)).slice(0, 5);
+    let fresh = [];
+    if (await aiConfigured()) {
+      try {
+        const ref = (t) => ({ title: t.title, artist: t.artist });
+        const r = await apiPostJson("/ai/next", {
+          current: ref(seed),
+          recent: recentPlays.slice(0, 8).map(ref),
+          likes: likes.slice(0, 8).map(ref),
+        });
+        fresh = (r.tracks || []).filter((t) => t.id !== seed.id && !inQueue.has(t.id)).slice(0, 5);
+      } catch (e) {
+        if (e && e.status === 409) aiConfiguredCache = false;
+        fresh = [];
+      }
+    }
+    if (!fresh.length) {
+      const r = await api(`/radio?video_id=${encodeURIComponent(seed.id)}`);
+      fresh = (r.results || []).filter((t) => !inQueue.has(t.id)).slice(0, 5);
+    }
     if (fresh.length) {
       register(fresh, null);
       player.queue.push(...fresh.map((t) => ({ ...t, _smart: true })));
@@ -512,6 +561,7 @@ function renderRoute() {
   else if (r.type === "liked") renderLiked();
   else if (r.type === "playlist") renderPlaylist(r.id);
   else if (r.type === "local") renderLocal();
+  else if (r.type === "vibe") renderVibe();
   else if (r.type === "settings") renderSettings();
 }
 let routeAnimGen = 0;
@@ -647,7 +697,7 @@ const CTX_LABELS = {
   charts: "Trending now", searchSongs: "Search", artistSongs: "Artist",
   albumTracks: "Album", recent: "Jump back in", recentLib: "Recently played",
   recentSide: "Recently played", likedList: "Liked Songs", localList: "On this device",
-  playlistTracks: "Playlist",
+  playlistTracks: "Playlist", vibeTracks: "Vibe",
 };
 function skeletons(n, h) {
   if (h) return Array.from({ length: n }, () =>
@@ -1440,6 +1490,185 @@ function renderLiked() {
     playFromContext(tracks, Math.floor(Math.random() * tracks.length), "Liked Songs");
   };
 }
+const vibeState = { prompt: "", result: null, error: "", noKey: false, busy: false };
+let vibeGen = 0;
+const VIBE_IDEAS = [
+  "rainy night drive, slow and dreamy",
+  "gym energy, heavy drops only",
+  "old Bollywood romance for a quiet evening",
+  "focus music with no lyrics",
+];
+function vibeSetupHtml() {
+  return `<div class="empty-note">Smart features need your own Gemini API key. Add it once in Settings and Vibe, lyrics explanations and smart picks all switch on.</div>
+    <div class="vibe-actions"><button class="play-pill" id="vibeGoSettings">Open Settings</button></div>`;
+}
+function paintVibeResult() {
+  const box = $("#vibeResult");
+  if (!box) return;
+  if (vibeState.busy) {
+    box.innerHTML = `<div class="muted small vibe-wait">Building your playlist. This takes a few seconds.</div>${skeletons(6)}`;
+    return;
+  }
+  if (vibeState.noKey) {
+    box.innerHTML = vibeSetupHtml();
+    $("#vibeGoSettings").onclick = () => navigate({ type: "settings" });
+    return;
+  }
+  if (vibeState.error) {
+    box.innerHTML = `<div class="error-note">${esc(vibeState.error)}<button id="vibeRetry">Retry</button></div>`;
+    $("#vibeRetry").onclick = () => generateVibe();
+    return;
+  }
+  const r = vibeState.result;
+  if (!r) { box.innerHTML = ""; return; }
+  if (!r.tracks.length) {
+    box.innerHTML = `<div class="empty-note">None of those songs could be found. Try describing the vibe another way.</div>`;
+    return;
+  }
+  register(r.tracks, "vibeTracks");
+  const missed = (r.missed || []).length
+    ? `<div class="muted small vibe-missed">Could not find: ${r.missed.map((m) => `${esc(m.title)} by ${esc(m.artist)}`).join(" · ")}</div>`
+    : "";
+  box.innerHTML = `
+    <div class="section-title">${esc(r.name || "Vibe")}</div>
+    <div class="vibe-actions">
+      <button class="play-pill" id="vibePlayAll">▶ Play all</button>
+      <button class="shuffle-pill" id="vibeSave">Save playlist</button>
+    </div>
+    ${r.tracks.map((t, i) => rowHtml(t, i, { ctx: "vibeTracks" })).join("")}
+    ${missed}`;
+  $("#vibePlayAll").onclick = () => playFromContext(r.tracks, 0, r.name || "Vibe");
+  $("#vibeSave").onclick = async () => {
+    const p = await createPlaylist(r.name || "Vibe");
+    if (!p) return;
+    p.tracks = r.tracks.map((t) => ({ ...t }));
+    savePlaylists();
+    toast(`Saved ${p.name}`);
+    navigate({ type: "playlist", id: p.id });
+  };
+}
+async function generateVibe() {
+  const input = $("#vibeInput");
+  const prompt = (input ? input.value : vibeState.prompt).trim();
+  if (!prompt) { toast("Describe the vibe first"); if (input) input.focus(); return; }
+  if (vibeState.busy) return;
+  vibeState.prompt = prompt;
+  vibeState.busy = true;
+  vibeState.error = "";
+  vibeState.noKey = false;
+  const gen = ++vibeGen;
+  paintVibeResult();
+  const btn = $("#vibeGenerate");
+  if (btn) { btn.disabled = true; btn.textContent = "Generating…"; }
+  try {
+    const r = await apiPostJson("/ai/vibe", { prompt });
+    if (gen !== vibeGen) return;
+    vibeState.result = r;
+    aiConfiguredCache = true;
+  } catch (e) {
+    if (gen !== vibeGen) return;
+    if (e && e.status === 409) { vibeState.noKey = true; aiConfiguredCache = false; }
+    else vibeState.error = (e && e.message) || "That did not go through. Retry.";
+  } finally {
+    if (gen === vibeGen) {
+      vibeState.busy = false;
+      const b = $("#vibeGenerate");
+      if (b) { b.disabled = false; b.textContent = "Generate"; }
+      if (routes[routeIdx] && routes[routeIdx].type === "vibe") paintVibeResult();
+    }
+  }
+}
+function renderVibe() {
+  view.innerHTML = `
+    <div class="page-title">Vibe</div>
+    <div class="vibe-sub">Describe a mood, a moment, anything. A playlist gets built from real songs that fit.</div>
+    <div class="vibe-form">
+      <input id="vibeInput" type="text" maxlength="500" placeholder="e.g. monsoon evening, soft Bangla and lo-fi" autocomplete="off" spellcheck="false">
+      <button class="play-pill" id="vibeGenerate">Generate</button>
+    </div>
+    <div class="vibe-ideas">${VIBE_IDEAS.map((idea) =>
+      `<button class="chip-btn" data-vibe-idea="${esc(idea)}">${esc(idea)}</button>`).join("")}</div>
+    <div id="vibeResult"></div>`;
+  const input = $("#vibeInput");
+  input.value = vibeState.prompt;
+  $("#vibeGenerate").onclick = () => generateVibe();
+  input.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") generateVibe();
+  });
+  view.querySelectorAll("[data-vibe-idea]").forEach((b) => {
+    b.onclick = () => { input.value = b.dataset.vibeIdea; generateVibe(); };
+  });
+  if (vibeState.noKey && aiConfiguredCache === true) vibeState.noKey = false;
+  if (vibeState.busy || vibeState.result || vibeState.error || vibeState.noKey) {
+    paintVibeResult();
+    const btn = $("#vibeGenerate");
+    if (vibeState.busy && btn) { btn.disabled = true; btn.textContent = "Generating…"; }
+    return;
+  }
+  aiConfigured().then((on) => {
+    if (on) return;
+    if (!routes[routeIdx] || routes[routeIdx].type !== "vibe") return;
+    if (vibeState.busy || vibeState.result) return;
+    vibeState.noKey = true;
+    paintVibeResult();
+  });
+}
+async function loadAiSettings() {
+  const status = $("#aiKeyStatus");
+  if (!status) return;
+  const removeBtn = $("#aiKeyRemove");
+  const paint = (on) => {
+    status.textContent = on
+      ? "Smart features are on. Your key is saved on this computer."
+      : "Smart features are off. No key saved yet.";
+    if (removeBtn) removeBtn.disabled = !on;
+  };
+  paint(await aiConfigured(true));
+  if ($("#aiKeyStatus") !== status) return;
+  const saveBtn = $("#aiKeySave");
+  const input = $("#aiKeyInput");
+  if (!saveBtn || !input) return;
+  saveBtn.onclick = async () => {
+    const key = input.value.trim();
+    if (!key) { toast("Paste your Gemini API key first"); input.focus(); return; }
+    input.value = "";
+    saveBtn.disabled = true;
+    saveBtn.textContent = "Saving…";
+    try {
+      await apiPostJson("/ai/config", { api_key: key });
+      aiConfiguredCache = true;
+      paint(true);
+      toast("Smart features are on");
+    } catch (e) {
+      toast((e && e.message) || "Your key could not be saved. Retry.");
+    } finally {
+      saveBtn.disabled = false;
+      saveBtn.textContent = "Save key";
+    }
+  };
+  input.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") saveBtn.click();
+  });
+  if (removeBtn) removeBtn.onclick = async () => {
+    removeBtn.disabled = true;
+    removeBtn.textContent = "Removing…";
+    try {
+      const d = await apiDelete("/ai/config");
+      aiConfiguredCache = !!(d && d.configured);
+      paint(aiConfiguredCache);
+      toast(aiConfiguredCache
+        ? "Key removed from this computer. Smart features stay on from an environment key."
+        : "Key removed. Smart features are off.");
+    } catch (e) {
+      toast((e && e.message) || "The key could not be removed. Retry.");
+      paint(aiConfiguredCache === true);
+    } finally {
+      removeBtn.textContent = "Remove";
+    }
+  };
+}
 function renderSettings() {
   view.innerHTML = `
     <div class="section-title">Settings</div>
@@ -1451,6 +1680,20 @@ function renderSettings() {
             <div class="setting-desc">Checking your account…</div>
           </div>
         </div>
+      </div>
+    </div>
+    <div class="settings-panel">
+      <div class="setting-row">
+        <div>
+          <div class="setting-name">Smart features</div>
+          <div class="setting-desc">Vibe playlists, lyrics explanations and smart picks run on your own Gemini API key. The key is stored only on this computer in a private file. It is never synced and never shown again after you save it. You can get a key free from Google AI Studio.</div>
+          <div class="setting-desc" id="aiKeyStatus">Checking smart features…</div>
+        </div>
+      </div>
+      <div class="ai-key-form">
+        <input id="aiKeyInput" type="password" placeholder="Paste your Gemini API key" autocomplete="off" spellcheck="false" aria-label="Gemini API key">
+        <button class="chip-btn on" id="aiKeySave">Save key</button>
+        <button class="chip-btn" id="aiKeyRemove">Remove</button>
       </div>
     </div>
     <div class="settings-panel">
@@ -1597,6 +1840,7 @@ function renderSettings() {
     }
   });
   loadSyncAccount();
+  loadAiSettings();
 }
 function renderSideRecent() {
   $("#likedCount").textContent = likes.length ? String(likes.length) : "";
@@ -2347,7 +2591,7 @@ function renderQueue() {
   const html = player.queue.map((t, i) => `
     <button class="queue-row ${player.current && t.id === player.current.id ? "current" : ""}" data-qid="${esc(t.id)}" data-qidx="${i}">
       <img src="${esc(artSmall(t.artwork))}" alt="">
-      <span class="q-main"><div class="q-title">${esc(t.title)}</div><div class="q-sub">${esc(t.artist)}</div></span>
+      <span class="q-main"><div class="q-title">${esc(t.title)}</div><div class="q-sub">${esc(t.artist)}${t.reason ? " · " + esc(t.reason) : ""}</div></span>
       ${t._smart ? `<span class="q-smart">Smart pick</span>` : ""}
       <span class="row-dur">${fmt(t.duration_s)}</span>
     </button>`).join("");
@@ -2670,8 +2914,101 @@ function showNpLyrics() {
   $("#lyricsBtn").classList.add("on");
   loadLyricsForCurrent();
 }
+const insightCache = new Map();
+let insightState = { trackId: null, status: "idle", data: null, error: "", visible: false };
+function paintInsight() {
+  const boxes = [$("#insightBox"), $("#panelInsightBox")].filter(Boolean);
+  const btns = [$("#insightBtn"), $("#panelInsightBtn")].filter(Boolean);
+  const track = player.current;
+  const local = !track || track.source === "local";
+  btns.forEach((b) => {
+    b.classList.toggle("hidden", local);
+    b.disabled = insightState.status === "loading";
+    b.textContent = insightState.status === "loading" ? "Explaining…"
+      : insightState.status === "done" && insightState.visible ? "Hide explanation" : "Explain";
+    b.classList.toggle("on", insightState.status === "done" && insightState.visible);
+  });
+  let html = "";
+  if (insightState.visible && insightState.status === "loading") {
+    html = `<div class="muted small">Reading the lyrics. This takes a few seconds.</div>`;
+  } else if (insightState.visible && insightState.status === "nokey") {
+    html = `<div class="insight-text">Explanations need your own Gemini API key. Add it once in Settings.</div>
+      <div class="vibe-actions"><button class="chip-btn on" data-insight-settings>Open Settings</button></div>`;
+  } else if (insightState.visible && insightState.status === "error") {
+    html = `<div class="error-note">${esc(insightState.error)}<button data-insight-retry>Retry</button></div>`;
+  } else if (insightState.visible && insightState.status === "done" && insightState.data) {
+    const d = insightState.data;
+    html = `${d.meaning ? `<p class="insight-text">${esc(d.meaning)}</p>` : ""}
+      ${d.mood ? `<div class="insight-mood">Mood: ${esc(d.mood)}</div>` : ""}
+      ${(d.themes || []).length ? `<div class="insight-themes">${d.themes.map((t) =>
+        `<span class="insight-theme">${esc(t)}</span>`).join("")}</div>` : ""}`;
+  }
+  boxes.forEach((box) => {
+    box.innerHTML = html;
+    box.classList.toggle("hidden", !html);
+    const retry = box.querySelector("[data-insight-retry]");
+    if (retry) retry.onclick = () => loadInsight();
+    const go = box.querySelector("[data-insight-settings]");
+    if (go) go.onclick = () => {
+      if (!$("#nowPlaying").classList.contains("hidden")) closeNp();
+      panel.open = false;
+      syncPanelUi();
+      navigate({ type: "settings" });
+    };
+  });
+}
+function resetInsight(track) {
+  insightState = { trackId: track ? track.id : null, status: "idle", data: null, error: "", visible: false };
+  paintInsight();
+}
+async function loadInsight() {
+  const track = player.current;
+  if (!track || track.source === "local") return;
+  if (insightState.trackId !== track.id) resetInsight(track);
+  if (insightState.status === "loading") return;
+  if (insightState.status === "done") {
+    insightState.visible = !insightState.visible;
+    paintInsight();
+    return;
+  }
+  const id = track.id;
+  insightState.visible = true;
+  if (insightCache.has(id)) {
+    insightState.status = "done";
+    insightState.data = insightCache.get(id);
+    paintInsight();
+    return;
+  }
+  insightState.status = "loading";
+  insightState.error = "";
+  paintInsight();
+  try {
+    const d = await apiPostJson("/ai/lyrics-insight", {
+      video_id: id, title: track.title, artist: track.artist,
+    });
+    insightCache.set(id, d);
+    aiConfiguredCache = true;
+    if (insightState.trackId !== id || !player.current || player.current.id !== id) return;
+    insightState.status = "done";
+    insightState.data = d;
+    paintInsight();
+  } catch (e) {
+    if (insightState.trackId !== id || !player.current || player.current.id !== id) return;
+    if (e && e.status === 409) {
+      insightState.status = "nokey";
+      aiConfiguredCache = false;
+    } else {
+      insightState.status = "error";
+      insightState.error = (e && e.message) || "The explanation did not go through. Retry.";
+    }
+    paintInsight();
+  }
+}
+$("#insightBtn").onclick = () => loadInsight();
+$("#panelInsightBtn").onclick = () => loadInsight();
 function resetLyrics(track) {
   lyricsTrackId = track.id;
+  resetInsight(track);
   clearSyncedLyrics();
   if (!$("#nowPlaying").classList.contains("hidden")) showNpLyrics();
   else {
