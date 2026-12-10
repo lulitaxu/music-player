@@ -33,8 +33,8 @@ modules:
     sources:
       - type: git
         url: https://github.com/lulitaxu/music-player.git
-        tag: v0.6.27
-        commit: 2cbff7f6a865215912653cdecbc8329acc74098f
+        tag: v0.6.28
+        commit: cf029169bd3eb313e4e4ccf66509c9618f74799b
       - type: file
         path: arzxsh.sh
       - type: file
