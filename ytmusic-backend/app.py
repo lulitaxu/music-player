@@ -822,6 +822,129 @@ def _netease_lookup(title: str, artist: str,
     }
 
 
+def _title_similarity(a: str, b: str) -> int:
+    def norm(v: str) -> str:
+        return re.sub(r"[^\w ]", " ", (v or "").lower(), flags=re.UNICODE).split()
+
+    aw, bw = set(norm(a)), set(norm(b))
+    if not aw or not bw:
+        return 0
+    return round(100 * len(aw & bw) / max(len(aw), len(bw)))
+
+
+def _qq_lookup(title: str, artist: str,
+               duration: int | None) -> dict | None:
+    if not title:
+        return None
+    headers = {"User-Agent": _LRCLIB_UA, "Referer": "https://y.qq.com"}
+    try:
+        resp = requests.get(
+            "https://c.y.qq.com/soso/fcgi-bin/client_search_cp",
+            params={"w": f"{title} {artist}".strip(), "format": "json", "n": 5},
+            headers=headers, timeout=8,
+        )
+        if resp.status_code != 200:
+            return None
+        songs = (((resp.json() or {}).get("data") or {}).get("song") or {}).get("list") or []
+        best = None
+        best_diff = None
+        for song in songs:
+            if _title_similarity(title, song.get("songname") or "") < 45:
+                continue
+            interval = song.get("interval") or 0
+            diff = abs(interval - duration) if duration and interval else 30
+            if best_diff is None or diff < best_diff:
+                best, best_diff = song, diff
+        if not best or not best.get("songmid"):
+            return None
+        resp = requests.get(
+            "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg",
+            params={"songmid": best["songmid"], "format": "json",
+                    "nobase64": 1, "g_tk": 5381},
+            headers={**headers, "Referer": "https://y.qq.com/portal/player.html"},
+            timeout=8,
+        )
+        if resp.status_code != 200:
+            return None
+        lrc = (resp.json() or {}).get("lyric")
+    except Exception:
+        return None
+    synced = _parse_lrc(lrc)
+    if not synced:
+        return None
+    return {"synced": synced, "plain": "\n".join(line["text"] for line in synced)}
+
+
+def _kugou_lookup(title: str, artist: str,
+                  duration: int | None) -> dict | None:
+    if not title:
+        return None
+    import base64
+
+    headers = {"User-Agent": _LRCLIB_UA}
+    try:
+        resp = requests.get(
+            "https://lyrics.kugou.com/search",
+            params={"ver": 1, "man": "yes", "client": "mobi",
+                    "keyword": title,
+                    "duration": (duration or 0) * 1000},
+            headers=headers, timeout=8,
+        )
+        if resp.status_code != 200:
+            return None
+        candidates = (resp.json() or {}).get("candidates") or []
+        best = None
+        best_diff = None
+        for cand in candidates:
+            if _title_similarity(title, cand.get("song") or "") < 45:
+                continue
+            cand_ms = cand.get("duration") or 0
+            diff = abs(cand_ms - (duration or 0) * 1000) // 1000 if duration and cand_ms else 30
+            if best_diff is None or diff < best_diff:
+                best, best_diff = cand, diff
+        if not best:
+            return None
+        resp = requests.get(
+            "https://lyrics.kugou.com/download",
+            params={"ver": 1, "client": "pc", "id": best.get("id"),
+                    "accesskey": best.get("accesskey"), "fmt": "lrc",
+                    "charset": "utf8"},
+            headers=headers, timeout=8,
+        )
+        if resp.status_code != 200:
+            return None
+        content = (resp.json() or {}).get("content") or ""
+        lrc = base64.b64decode(content).decode("utf-8", "replace")
+    except Exception:
+        return None
+    synced = _parse_lrc(lrc)
+    if not synced:
+        return None
+    return {"synced": synced, "plain": "\n".join(line["text"] for line in synced)}
+
+
+def _lyrics_ovh_lookup(title: str, artist: str,
+                       duration: int | None) -> dict | None:
+    if not title or not artist:
+        return None
+    from urllib.parse import quote
+
+    try:
+        resp = requests.get(
+            "https://api.lyrics.ovh/v1/"
+            f"{quote(artist, safe='')}/{quote(title, safe='')}",
+            headers={"User-Agent": _LRCLIB_UA}, timeout=8,
+        )
+        if resp.status_code != 200:
+            return None
+        plain = (resp.json() or {}).get("lyrics")
+    except Exception:
+        return None
+    if not plain or not str(plain).strip():
+        return None
+    return {"synced": None, "plain": str(plain).strip()}
+
+
 def _timed_page_synced(page) -> list[dict] | None:
     """ytmusicapi timed lyrics -> [{"t": seconds, "text": line}].
     LyricLine start_time is milliseconds; when the timed page has
@@ -871,7 +994,10 @@ def lyrics(video_id: str):
         plain_hit, plain_source = None, None
         for fn, name in ((_lrclib_lookup, "LRCLIB"),
                          (_lrclib_search_lookup, "LRCLIB"),
-                         (_netease_lookup, "NetEase")):
+                         (_netease_lookup, "NetEase"),
+                         (_qq_lookup, "QQ Music"),
+                         (_kugou_lookup, "Kugou"),
+                         (_lyrics_ovh_lookup, "lyrics.ovh")):
             try:
                 hit = fn(title, artist, duration)
             except Exception:
@@ -2047,6 +2173,42 @@ async def ai_lyrics_insight(request: Request):
             )
 
         return cached(f"ai:insight:{video_id}", 7 * 24 * 3600, ask)
+
+    return await run_in_threadpool(work)
+
+
+@app.post("/ai/lyrics-transliterate")
+async def ai_lyrics_transliterate(request: Request):
+    if _gemini is None:
+        _ai_unavailable()
+    body = await _ai_body(request)
+    lines = body.get("lines")
+    if not isinstance(lines, list) or not lines or len(lines) > 120 \
+            or not all(isinstance(line, str) for line in lines):
+        raise HTTPException(400, "Those lyrics could not be read. Retry.")
+    if sum(len(line) for line in lines) > 12000:
+        raise HTTPException(400, "Those lyrics are too long to transliterate in one go.")
+    _ai_key_or_409()
+    from starlette.concurrency import run_in_threadpool
+    import hashlib
+
+    digest = hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()[:24]
+
+    def work():
+        def ask():
+            key = _ai_key_or_409()
+            try:
+                return _gemini.validate_transliteration(
+                    _gemini.generate(
+                        _gemini.transliterate_prompt(lines), key,
+                        max_tokens=8192, temperature=0.2,
+                    ),
+                    len(lines),
+                )
+            except _gemini.GeminiError as e:
+                raise HTTPException(e.status, e.message)
+
+        return cached(f"ai:translit:{digest}", 30 * 24 * 3600, ask)
 
     return await run_in_threadpool(work)
 

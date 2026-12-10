@@ -201,3 +201,21 @@ def test_prompts_carry_contract_and_treat_input_as_data():
     assert "exactly 6 real" in nxt
     assert '{"tracks":[{"title":"...","artist":"...","reason":"..."}]}' in nxt
     assert "Now" in nxt and "Old" in nxt and "Liked" in nxt
+
+
+def test_validate_transliteration_exact_count():
+    assert gemini.validate_transliteration({"lines": ["tum hi ho", ""]}, 2) == {
+        "lines": ["tum hi ho", ""]
+    }
+    for bad in ({"lines": ["one"]}, {"lines": [1, 2]}, {}, None):
+        try:
+            gemini.validate_transliteration(bad, 2)
+            raise AssertionError("expected GeminiError")
+        except gemini.GeminiError:
+            pass
+
+
+def test_transliterate_prompt_preserves_count():
+    prompt = gemini.transliterate_prompt(["तुम ही हो", "", "अब तुम ही हो"])
+    assert "exactly 3 lines" in prompt
+    assert "not translation" in prompt

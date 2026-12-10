@@ -52,7 +52,8 @@ class GlassBlurDrawable(
     private val strokeWidthPx: Float,
     private val bitmapProvider: () -> Bitmap?,
     private val tintProvider: () -> Int,
-    private val strokeProvider: () -> Int
+    private val strokeProvider: () -> Int,
+    private val highlight: Boolean = false
 ) : Drawable() {
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -110,6 +111,18 @@ class GlassBlurDrawable(
         paint.alpha = drawableAlpha
         paint.colorFilter = drawableColorFilter
         canvas.drawRect(bf, paint)
+        if (highlight) {
+            paint.reset()
+            paint.shader = android.graphics.LinearGradient(
+                0f, bf.top, 0f, bf.top + bf.height() * 0.45f,
+                Color.argb(38, 255, 255, 255), Color.TRANSPARENT,
+                android.graphics.Shader.TileMode.CLAMP
+            )
+            paint.alpha = drawableAlpha
+            paint.colorFilter = drawableColorFilter
+            canvas.drawRect(bf, paint)
+            paint.shader = null
+        }
         canvas.restoreToCount(save)
         // Hairline rim, inset so it never bleeds outside the fill.
         val stroke = strokeProvider()

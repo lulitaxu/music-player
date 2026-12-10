@@ -160,6 +160,42 @@ object ArtworkLoader {
     @Volatile
     var appContext: android.content.Context? = null
 
+    @Volatile
+    var dataSaver: Boolean = false
+
+    fun sized(url: String?, width: Int): String? {
+        if (url == null) return null
+        if (url.contains("googleusercontent.com")) {
+            val wh = Regex("=w\\d+-h\\d+")
+            if (wh.containsMatchIn(url)) return url.replace(wh, "=w$width-h$width")
+            val sq = Regex("=s\\d+")
+            if (sq.containsMatchIn(url)) return url.replace(sq, "=s$width")
+            return url
+        }
+        if (url.contains("i.ytimg.com/vi/")) {
+            val name = when {
+                width > 640 -> "maxresdefault"
+                width > 480 -> "sddefault"
+                width > 320 -> "hqdefault"
+                else -> "mqdefault"
+            }
+            return url.replace(Regex("/(default|mqdefault|hqdefault|sddefault|maxresdefault)\\.jpg"), "/$name.jpg")
+        }
+        val audius = Regex("/(150x150|480x480|1000x1000)(?=\\.)")
+        if (audius.containsMatchIn(url)) {
+            val seg = when {
+                width > 480 -> "1000x1000"
+                width > 150 -> "480x480"
+                else -> "150x150"
+            }
+            return url.replace(audius, "/$seg")
+        }
+        return url
+    }
+
+    private fun fetchUrl(url: String?, bucket: Int): String? =
+        if (dataSaver) url else sized(url, minOf(bucket, 1440))
+
     fun sourceBytes(url: String): ByteArray? = downloadBytes(url)
 
     /** In-flight decodes by "url@bucket" (0.6.13 audit fix):
@@ -253,7 +289,9 @@ object ArtworkLoader {
             return
         }
         val bucket = bucketFor(targetPx)
-        val key = "$url@$bucket"
+        val fetch = fetchUrl(url, bucket) ?: url
+        val fetchFallback = fetchUrl(fallbackUrl, bucket)
+        val key = "$fetch@$bucket"
         into.tag = key
         val hit = cache.get(key)
         if (hit != null) {
@@ -313,11 +351,11 @@ object ArtworkLoader {
                 }
             }
         }
-        decodeShared(url, bucket, exec) { bmp ->
+        decodeShared(fetch, bucket, exec) { bmp ->
             if (bmp != null) {
                 deliver(bmp)
-            } else if (!fallbackUrl.isNullOrEmpty() && fallbackUrl != url) {
-                decodeShared(fallbackUrl, bucket, exec) { fb ->
+            } else if (!fetchFallback.isNullOrEmpty() && fetchFallback != fetch) {
+                decodeShared(fetchFallback, bucket, exec) { fb ->
                     if (fb != null) deliver(fb) else healFailed()
                 }
             } else {
@@ -333,12 +371,13 @@ object ArtworkLoader {
      *  The callback fires on the main thread. */
     fun bitmapFor(url: String, maxPx: Int, onReady: (Bitmap?) -> Unit) {
         val bucket = bucketFor(maxPx)
-        val key = "$url@$bucket"
+        val fetch = fetchUrl(url, bucket) ?: url
+        val key = "$fetch@$bucket"
         cache.get(key)?.let { bmp ->
             Handler(Looper.getMainLooper()).post { onReady(bmp) }
             return
         }
-        decodeShared(url, bucket, heroPool) { bmp ->
+        decodeShared(fetch, bucket, heroPool) { bmp ->
             Handler(Looper.getMainLooper()).post { onReady(bmp) }
         }
     }
@@ -1270,6 +1309,14 @@ class MainActivity : Activity() {
     private var lyricsInsightKey: String? = null
     private var lyricsInsightToken = 0
     private var lyricsInsightLoading = false
+    private lateinit var lyricsTranslitBtn: TextView
+    private var lyricsPlainViews: List<TextView> = emptyList()
+    private var lyricsOriginalLines: List<String> = emptyList()
+    private var lyricsTranslitLines: List<String>? = null
+    private var lyricsTranslitOn = false
+    private var lyricsTranslitLoading = false
+    private var lyricsTranslitToken = 0
+    private var lyricsRetryTranslit = false
     /** The running lyrics auto-scroll animator (0.6.9): at most
      *  one exists; a user touch on the lyrics scroll cancels it
      *  so the highlight never fights the reader's finger. */
@@ -1817,6 +1864,7 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- shell
 
     private fun showShell() {
+        ArtworkLoader.dataSaver = dataSaverOn()
         // Retire the previous shell's padding listener before
         // its bar is replaced (the window observer outlives the
         // view; see shellLayoutListener).
@@ -1881,7 +1929,8 @@ class MainActivity : Activity() {
                     0f, dp(1).toFloat(),
                     { chromeBlurBmp },
                     { glassTinted(Color.argb(215, 26, 26, 30)) },
-                    { Color.argb(56, 255, 255, 255) }
+                    { Color.argb(56, 255, 255, 255) },
+                    highlight = true
                 )
             } else {
                 setBackgroundColor(Color.BLACK)
@@ -1901,7 +1950,8 @@ class MainActivity : Activity() {
                 dp(8).toFloat(), dp(1).toFloat(),
                 { chromeBlurBmp },
                 { glassTinted(Color.argb(205, 34, 34, 40)) },
-                { Color.argb(64, 255, 255, 255) }
+                { Color.argb(72, 255, 255, 255) },
+                highlight = true
             ) else solidBg(8f, surface2)
             setPadding(dp(8), dp(8), dp(12), dp(8))
             elevation = dp(10).toFloat()
@@ -2014,7 +2064,8 @@ class MainActivity : Activity() {
                     0f, dp(1).toFloat(),
                     { chromeBlurBmp },
                     { glassTinted(Color.argb(190, 30, 30, 36)) },
-                    { Color.argb(48, 255, 255, 255) }
+                    { Color.argb(48, 255, 255, 255) },
+                    highlight = true
                 )
             } else {
                 // Theme-derived surface (0.6.15): the bar used to
@@ -2342,6 +2393,61 @@ class MainActivity : Activity() {
     private fun glassOn(): Boolean =
         getPreferences(MODE_PRIVATE).getBoolean("setting_Glass effects", true)
 
+    private var sheetBlurBmp: Bitmap? = null
+    private var sheetBlurToken = 0
+
+    private fun captureSheetBlur(onDone: () -> Unit) {
+        if (!glassOn()) return
+        val src = shellRoot ?: return
+        if (src.width <= 0 || src.height <= 0) return
+        val raw = try {
+            GlassCapture.captureRaw(src)
+        } catch (_: Throwable) {
+            null
+        } ?: return
+        val token = ++sheetBlurToken
+        try {
+            fetchPool.execute {
+                val bmp = try {
+                    GlassCapture.blur(raw)
+                } catch (_: Throwable) {
+                    raw.recycle()
+                    null
+                } ?: return@execute
+                runOnUiThread {
+                    if (token != sheetBlurToken) {
+                        bmp.recycle()
+                        return@runOnUiThread
+                    }
+                    val old = sheetBlurBmp
+                    sheetBlurBmp = bmp
+                    if (old != null && old !== bmp) old.recycle()
+                    onDone()
+                }
+            }
+        } catch (_: Throwable) {
+            raw.recycle()
+        }
+    }
+
+    private fun glassifyDialog(dialog: android.app.AlertDialog) {
+        if (!glassOn()) return
+        val w = dialog.window ?: return
+        w.setBackgroundDrawable(
+            glassBg(
+                24f,
+                glassTinted(Color.argb(232, 44, 44, 52)),
+                glassTinted(Color.argb(238, 28, 28, 34)),
+                Color.argb(72, 255, 255, 255)
+            )
+        )
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            w.attributes = w.attributes.apply { blurBehindRadius = dp(48) }
+        }
+        w.setDimAmount(0.45f)
+    }
+
     // ---- 0.6.9 glass state ----
     /** The blurred snapshot the floating chrome frosts over;
      *  recaptured at discrete moments only (refreshChromeBlur). */
@@ -2444,7 +2550,7 @@ class MainActivity : Activity() {
             radiusDp,
             glassTinted(Color.argb(150, 58, 58, 66)),
             glassTinted(Color.argb(120, 30, 30, 36)),
-            Color.argb(64, 255, 255, 255)
+            Color.argb(88, 255, 255, 255)
         )
 
     /** Toggling glass rebuilds the shell + current screen (the
@@ -2597,7 +2703,7 @@ class MainActivity : Activity() {
             .setTitle("Theme color")
             .setView(box)
             .setPositiveButton("Done") { _, _ -> showSettings() }
-            .show()
+            .show().also { glassifyDialog(it) }
     }
 
     // ------------------------------------------------------------ v6 skeletons
@@ -3736,6 +3842,7 @@ class MainActivity : Activity() {
         val dialog = builder.create()
         dialog.setOnDismissListener { input.setText("") }
         dialog.show()
+        glassifyDialog(dialog)
         dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val key = input.text?.toString()?.trim().orEmpty()
             if (key.isEmpty()) {
@@ -5111,7 +5218,7 @@ class MainActivity : Activity() {
             }
         })
         android.app.AlertDialog.Builder(this).setTitle("Lyrics sync offset").setView(box)
-            .setPositiveButton("Done") { _, _ -> showSettings() }.show()
+            .setPositiveButton("Done") { _, _ -> showSettings() }.show().also { glassifyDialog(it) }
     }
 
     /** Crossfade length picker: a real 0–12s slider (0 = off, the
@@ -5154,7 +5261,7 @@ class MainActivity : Activity() {
             .setTitle("Crossfade")
             .setView(box)
             .setPositiveButton("Done") { _, _ -> showSettings() }
-            .show()
+            .show().also { glassifyDialog(it) }
     }
 
     /** Built-in equalizer sheet (0.6.8): master switch, preset
@@ -5357,6 +5464,7 @@ class MainActivity : Activity() {
             .create()
         refreshChips()
         dialog.show()
+        glassifyDialog(dialog)
         // The stock dialog button wears the PHONE's theme color
         // (a random green on Arz's Realme) — tint it to the app
         // accent so the sheet reads as one designed surface.
@@ -5724,6 +5832,7 @@ class MainActivity : Activity() {
             .setPositiveButton(confirmLabel) { _, _ -> onConfirm() }
             .create()
         dialog.show()
+        glassifyDialog(dialog)
         dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)?.setTextColor(errorColor)
     }
 
@@ -5819,7 +5928,7 @@ class MainActivity : Activity() {
                     // No browser either: the Settings row can be retried.
                 }
             }
-            .show()
+            .show().also { glassifyDialog(it) }
     }
 
     /** True while the update dialog is on screen (0.6.13):
@@ -5867,7 +5976,7 @@ class MainActivity : Activity() {
             .setPositiveButton("Update") { _, _ -> startUpdateDownload(rel) }
             .setNegativeButton("Later", null)
             .setOnDismissListener { updatePromptShowing = false }
-            .show()
+            .show().also { glassifyDialog(it) }
     }
 
     /** The reminder notification for a pending update (0.6.13):
@@ -5940,6 +6049,7 @@ class MainActivity : Activity() {
             .setNegativeButton("Later", null)
             .create()
         dialog.show()
+        glassifyDialog(dialog)
         // The download itself lives on UpdateChecker's
         // process-lifetime executor (the WS-D survival rule):
         // dismissing this dialog — or this activity dying —
@@ -7348,6 +7458,14 @@ class MainActivity : Activity() {
         topBar.addView(ctxBox, LinearLayout.LayoutParams(0, -2, 1f))
         val npMore = icon(R.drawable.ic_more, Color.WHITE).apply {
             contentDescription = "More options"
+            if (glassOn()) {
+                background = GradientDrawable().apply {
+                    setColor(Color.argb(70, 20, 20, 26))
+                    shape = GradientDrawable.OVAL
+                    setStroke(dp(1), Color.argb(80, 255, 255, 255))
+                }
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+            }
             setOnClickListener { showNpMenu() }
         }
         topBar.addView(npMore, LinearLayout.LayoutParams(dp(40), dp(40)))
@@ -7721,8 +7839,9 @@ class MainActivity : Activity() {
             contentDescription = "Close player"
             MotionPress.attach(this, primary = false) { springsOff() }
             background = GradientDrawable().apply {
-                setColor(Color.argb(46, 0, 0, 0))
+                setColor(if (glassOn()) Color.argb(70, 20, 20, 26) else Color.argb(46, 0, 0, 0))
                 shape = GradientDrawable.OVAL
+                if (glassOn()) setStroke(dp(1), Color.argb(80, 255, 255, 255))
             }
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setOnClickListener { hideNowPlaying() }
@@ -10887,11 +11006,8 @@ class MainActivity : Activity() {
      * "low quality cover art" Arz flagged (2026-11-07). URLs with no
      * size segment (ytimg, Audius CDN, local files) pass through.
      */
-    private fun sizedArtwork(url: String?, width: Int): String? {
-        if (url == null || !url.contains("googleusercontent.com")) return url
-        val re = Regex("=w\\d+-h\\d+")
-        return if (re.containsMatchIn(url)) url.replace(re, "=w$width-h$width") else url
-    }
+    private fun sizedArtwork(url: String?, width: Int): String? =
+        ArtworkLoader.sized(url, width)
 
     /** Hero artwork for Now Playing and its blurred backdrop: the
      *  largest variant the URL offers (w1080), so the full-screen
@@ -10920,16 +11036,20 @@ class MainActivity : Activity() {
     private fun buildMenuOverlay(root: FrameLayout) {
         menuOverlay = FrameLayout(this).apply {
             visibility = View.GONE
-            setBackgroundColor(Color.argb(150, 0, 0, 0))
+            setBackgroundColor(
+                if (glassOn()) Color.argb(105, 0, 0, 0) else Color.argb(150, 0, 0, 0)
+            )
             setOnClickListener { hideMenu() }
         }
         menuPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            // Solid sheet in BOTH glass modes (0.6.9, Spotify
-            // style): glass lives on the small floating chrome
-            // only now. With glass off this is the exact v6 solid
-            // sheet, as before; the dim backdrop stays as it was.
-            background = solidBg(22f, Color.rgb(40, 40, 40))
+            background = if (glassOn()) GlassBlurDrawable(
+                dp(22).toFloat(), dp(1).toFloat(),
+                { sheetBlurBmp },
+                { glassTinted(Color.argb(218, 36, 36, 44)) },
+                { Color.argb(80, 255, 255, 255) },
+                highlight = true
+            ) else solidBg(22f, Color.rgb(40, 40, 40))
             setPadding(dp(8), dp(10), dp(8), dp(10))
             elevation = dp(16).toFloat()
             isClickable = true // absorb taps; only the dim backdrop dismisses
@@ -10952,6 +11072,7 @@ class MainActivity : Activity() {
      *  more menu, and the sleep timer picker. */
     private fun showMenu(title: String?, items: List<Pair<String, () -> Unit>>) {
         ensureOverlays()
+        captureSheetBlur { if (::menuPanel.isInitialized) menuPanel.invalidate() }
         if (title.isNullOrEmpty()) {
             menuTitle.visibility = View.GONE
         } else {
@@ -11108,7 +11229,7 @@ class MainActivity : Activity() {
                 }
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .show().also { glassifyDialog(it) }
     }
 
     private fun setSleepTimer(minutes: Int) {
@@ -11374,7 +11495,7 @@ class MainActivity : Activity() {
                 if (name.isNotEmpty()) onSubmit(name)
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .show().also { glassifyDialog(it) }
     }
 
     /**
@@ -11605,6 +11726,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        ArtworkLoader.dataSaver = dataSaverOn()
         if (::content.isInitialized) updateVisualizerState()
         val linkId = pendingLinkId
         if (linkId != null && ::content.isInitialized) {
@@ -12570,7 +12692,7 @@ class MainActivity : Activity() {
                 showPlaylist(p.id)
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .show().also { glassifyDialog(it) }
     }
 
     private fun showLiked() {
@@ -13092,6 +13214,14 @@ class MainActivity : Activity() {
         }
         headTexts.addView(lyricsArtist)
         head.addView(headTexts, LinearLayout.LayoutParams(0, -2, 1f))
+        lyricsTranslitBtn = label("ABC", 15f, accent, boldTf).apply {
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            isClickable = true
+            contentDescription = "Transliterate lyrics"
+            visibility = View.GONE
+            setOnClickListener { onTransliterateTap() }
+        }
+        head.addView(lyricsTranslitBtn)
         val insightBtn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -13125,7 +13255,7 @@ class MainActivity : Activity() {
         inner.addView(lyricsStatus, stLp)
         lyricsInsightBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = solidBg(16f, Color.argb(120, 0, 0, 0))
+            background = if (glassOn()) npGlass(16f) else solidBg(16f, Color.argb(120, 0, 0, 0))
             setPadding(dp(16), dp(14), dp(16), dp(14))
             visibility = View.GONE
         }
@@ -13212,6 +13342,10 @@ class MainActivity : Activity() {
                     hideNowPlaying()
                     setActiveTab("Settings")
                     showSettings()
+                } else if (lyricsRetryTranslit) {
+                    lyricsRetryTranslit = false
+                    lyricsInsightBox.visibility = View.GONE
+                    onTransliterateTap()
                 } else {
                     fetchLyricsInsight(track)
                 }
@@ -13368,6 +13502,100 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun updateTranslitButton() {
+        if (!::lyricsTranslitBtn.isInitialized) return
+        val show = GeminiParsers.needsTransliteration(lyricsOriginalLines)
+        lyricsTranslitBtn.visibility = if (show) View.VISIBLE else View.GONE
+        lyricsTranslitBtn.text = when {
+            lyricsTranslitLoading -> "..."
+            lyricsTranslitOn -> "Original"
+            else -> "ABC"
+        }
+    }
+
+    private fun applyTranslitTexts() {
+        val texts = if (lyricsTranslitOn) lyricsTranslitLines else null
+        val views = if (lyricsLineViews.isNotEmpty()) lyricsLineViews else lyricsPlainViews
+        views.forEachIndexed { i, tv ->
+            val original = lyricsOriginalLines.getOrNull(i) ?: return@forEachIndexed
+            val shown = texts?.getOrNull(i)?.ifEmpty { original } ?: original
+            tv.text = shown.ifEmpty { if (lyricsLineViews.isNotEmpty()) "♪" else " " }
+        }
+        lyricsActiveLine = -2
+        lyricsSweepChars = -1
+        updateLyricsHighlight()
+        updateTranslitButton()
+    }
+
+    private fun onTransliterateTap() {
+        val track = lyricsTrack ?: current ?: return
+        if (lyricsTranslitLoading) return
+        if (lyricsTranslitOn) {
+            lyricsTranslitOn = false
+            applyTranslitTexts()
+            return
+        }
+        if (lyricsTranslitLines != null) {
+            lyricsTranslitOn = true
+            applyTranslitTexts()
+            return
+        }
+        if (!GeminiStore.hasKey(this)) {
+            lyricsInsightKey = trackKey(track)
+            renderInsightMessage(
+                "Transliteration runs on your own Gemini key. It is stored only on this device.",
+                "Open Settings",
+                track
+            )
+            return
+        }
+        val lines = lyricsOriginalLines
+        if (lines.isEmpty()) return
+        val cacheKey = trackKey(track) + "_" + lines.joinToString("\n").hashCode().toString(16)
+        val myToken = ++lyricsTranslitToken
+        lyricsTranslitLoading = true
+        updateTranslitButton()
+        lyricsExecutor.execute {
+            val cached = GeminiTranslitCache.get(this@MainActivity, cacheKey)
+            val result = if (cached != null && cached.size == lines.size) {
+                GeminiResult.Ok(cached)
+            } else {
+                Gemini.transliterate(this@MainActivity, lines)
+            }
+            if (result is GeminiResult.Ok) {
+                GeminiTranslitCache.put(this@MainActivity, cacheKey, result.value)
+            }
+            runOnUiThread {
+                if (myToken != lyricsTranslitToken) return@runOnUiThread
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                lyricsTranslitLoading = false
+                if (lyricsTrack?.let { trackKey(it) } != trackKey(track)) return@runOnUiThread
+                when (result) {
+                    is GeminiResult.Ok -> {
+                        lyricsTranslitLines = result.value
+                        lyricsTranslitOn = true
+                        applyTranslitTexts()
+                    }
+                    is GeminiResult.NoKey -> {
+                        updateTranslitButton()
+                        lyricsInsightKey = trackKey(track)
+                        renderInsightMessage(
+                            "Transliteration runs on your own Gemini key. It is stored only on this device.",
+                            "Open Settings",
+                            track
+                        )
+                    }
+                    else -> {
+                        updateTranslitButton()
+                        lyricsInsightKey = trackKey(track)
+                        lyricsRetryTranslit = true
+                        renderInsightMessage(geminiErrorCopy(result), "Retry", track)
+                    }
+                }
+            }
+        }
+    }
+
     private fun hideLyrics() {
         handler.removeCallbacks(lyricsTicker)
         if (::lyricsOverlay.isInitialized) {
@@ -13445,6 +13673,8 @@ class MainActivity : Activity() {
         }
         lyricsKey = key
         lyricsInsightToken++
+        lyricsTranslitToken++
+        lyricsTranslitLoading = false
         lyricsInsightKey = null
         lyricsInsightLoading = false
         if (::lyricsInsightBox.isInitialized) {
@@ -13484,8 +13714,13 @@ class MainActivity : Activity() {
         lyricsList.removeAllViews()
         lyricsSyncedLines = emptyList()
         lyricsLineViews = emptyList()
+        lyricsPlainViews = emptyList()
+        lyricsOriginalLines = emptyList()
+        lyricsTranslitLines = null
+        lyricsTranslitOn = false
         lyricsActiveLine = -2
         lyricsSweepChars = -1
+        if (::lyricsTranslitBtn.isInitialized) lyricsTranslitBtn.visibility = View.GONE
         when {
             data == null -> {
                 lyricsStatus.text = "Lyrics unavailable for this track."
@@ -13554,16 +13789,24 @@ class MainActivity : Activity() {
                     lyricsList.addView(tv)
                 }
                 lyricsLineViews = views
+                lyricsOriginalLines = lines.map { it.text }
+                updateTranslitButton()
                 updateLyricsHighlight()
             }
             else -> {
                 lyricsStatus.text = "Not synchronized"
                 lyricsStatus.visibility = View.VISIBLE
+                val plainViews = ArrayList<TextView>(data.plainLines.size)
                 data.plainLines.forEach { line ->
-                    lyricsList.addView(label(line.ifEmpty { " " }, 16.5f, white75).apply {
+                    val tv = label(line.ifEmpty { " " }, 16.5f, white75).apply {
                         setPadding(0, dp(3), 0, dp(3))
-                    })
+                    }
+                    plainViews.add(tv)
+                    lyricsList.addView(tv)
                 }
+                lyricsPlainViews = plainViews
+                lyricsOriginalLines = data.plainLines
+                updateTranslitButton()
             }
         }
     }
@@ -13812,13 +14055,16 @@ class MainActivity : Activity() {
     private fun buildQueueOverlay(root: FrameLayout) {
         queueOverlay = FrameLayout(this).apply {
             visibility = View.GONE
-            // Glass backdrop (0.6.1): the near-opaque black softens
-            // so the screen behind ghosts through; solid when off.
-            // 0.6.3 (WS-B): lightened a step further (216 -> 198
-            // alpha) so the ghosting is actually perceptible.
-            setBackgroundColor(
-                if (glassOn()) Color.argb(198, 10, 10, 13) else Color.argb(250, 0, 0, 0)
-            )
+            if (glassOn()) {
+                background = GlassBlurDrawable(
+                    0f, 0f,
+                    { sheetBlurBmp },
+                    { glassTinted(Color.argb(208, 12, 12, 16)) },
+                    { Color.TRANSPARENT }
+                )
+            } else {
+                setBackgroundColor(Color.argb(250, 0, 0, 0))
+            }
         }
         val inner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -13869,6 +14115,7 @@ class MainActivity : Activity() {
 
     private fun showQueue() {
         ensureOverlays()
+        captureSheetBlur { if (::queueOverlay.isInitialized) queueOverlay.invalidate() }
         // Same composition as the hand-built list had (0.6.3,
         // audit S1): mode chips, Now Playing, the manual section
         // with its Clear action, then Next Up — now as adapter
@@ -14994,6 +15241,7 @@ class MainActivity : Activity() {
             }
         }
         dialog.show()
+        glassifyDialog(dialog)
     }
 
     /** System photo picker — NO storage permission: API 33+

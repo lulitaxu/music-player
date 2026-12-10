@@ -17,7 +17,8 @@
     --ease:cubic-bezier(.22,.8,.24,1);
   }
   *{margin:0;padding:0;box-sizing:border-box}
-  html{scroll-behavior:smooth}
+  html{scroll-behavior:smooth;overflow-x:clip}
+  img,svg{max-width:100%}
   body{background:var(--bg);color:var(--text);font-family:'Poppins',system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:hidden}
   a{color:inherit}
   a:focus-visible,button:focus-visible{outline:2px solid var(--red);outline-offset:3px;border-radius:4px}
@@ -67,7 +68,7 @@
   @keyframes bootlogo{from{opacity:0;transform:translateY(18px) scale(.92)}to{opacity:1;transform:translateY(0) scale(1)}}
 
   /* ---------- screenshots ---------- */
-  .shots{margin-top:74px;display:grid;grid-template-columns:repeat(3,1fr);gap:26px;align-items:start}
+  .shots{margin-top:74px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:26px;align-items:start}
   .shot{will-change:transform}
   .shot figure{background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:10px;transition:transform .4s var(--ease),border-color .4s var(--ease)}
   .shot:hover figure{transform:translateY(-6px) rotate(0deg)!important;border-color:#3d3d3d}
@@ -86,24 +87,24 @@
   .sec-head h2{font-size:clamp(30px,4.4vw,44px);font-weight:700;letter-spacing:-.02em;line-height:1.05}
 
   /* what's new */
-  .wn-card{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:36px 38px;transition:border-color .3s var(--ease)}
+  .wn-card{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:36px 38px;transition:border-color .3s var(--ease);min-width:0;max-width:100%}
   .wn-card:hover{border-color:#3d3d3d}
   .wn-top{display:flex;align-items:baseline;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:16px}
   .wn-ver{font-size:24px;font-weight:700;letter-spacing:-.01em}
   .wn-ver .tag{color:var(--red)}
   .wn-date{font-size:14px;color:var(--faint);font-weight:500}
-  .wn-notes{color:var(--dim);font-size:15.5px;line-height:1.65;max-width:760px}
+  .wn-notes{color:var(--dim);font-size:15.5px;line-height:1.65;max-width:760px;overflow-wrap:anywhere;min-width:0}
   .wn-notes p{margin-bottom:10px}
   .wn-notes ul{margin:4px 0 12px 20px}
   .wn-notes li{margin-bottom:5px}
   .wn-notes h4{color:var(--text);font-size:16px;margin:16px 0 6px}
-  .wn-notes code{background:var(--panel2);padding:1px 7px;border-radius:6px;font-size:.88em;font-family:ui-monospace,Menlo,monospace}
+  .wn-notes code{background:var(--panel2);padding:1px 7px;border-radius:6px;font-size:.88em;font-family:ui-monospace,Menlo,monospace;word-break:break-all;overflow-wrap:anywhere}
   .wn-notes a{color:var(--red);text-decoration:none}
   .wn-notes a:hover{text-decoration:underline}
 
   /* features — editorial numbered lines */
   .feat{border-top:1px solid var(--line)}
-  .feat-row{display:grid;grid-template-columns:74px 1fr;gap:10px 26px;padding:30px 6px;border-bottom:1px solid var(--line);transition:background .3s var(--ease),padding-left .3s var(--ease)}
+  .feat-row{display:grid;grid-template-columns:74px minmax(0,1fr);gap:10px 26px;padding:30px 6px;border-bottom:1px solid var(--line);transition:background .3s var(--ease),padding-left .3s var(--ease)}
   .feat-row:hover{background:var(--panel);padding-left:16px}
   .feat-num{font-size:15px;font-weight:700;color:var(--faint);letter-spacing:.1em;padding-top:8px;transition:color .3s var(--ease)}
   .feat-row:hover .feat-num{color:var(--red)}
@@ -139,6 +140,20 @@
   .rv[data-rv="zoom"]{transform:translateY(20px) scale(.965)}
   .rv.in{opacity:1;transform:translate(0,0) scale(1)}
 
+  @media (max-width:560px){
+    .wrap{padding:0 20px}
+    .hero{padding-top:44px}
+    .hero-logo{width:84px;height:84px;margin-bottom:22px}
+    .dl-block{flex-direction:column;align-items:stretch;gap:14px}
+    .dl-btn{justify-content:center;width:100%;padding:16px 20px}
+    .dl-meta{text-align:center;overflow-wrap:anywhere}
+    .wn-card{padding:24px 20px}
+    .feat-row{grid-template-columns:40px minmax(0,1fr);gap:8px 14px;padding:24px 2px}
+    .rel-row{flex-wrap:wrap;gap:4px 14px}
+    .shots{max-width:100%}
+    section.block{padding-top:64px}
+    footer{margin-top:76px}
+  }
   @media (max-width:820px){
     .hero{padding-top:52px}
     .shots{grid-template-columns:1fr;max-width:350px}
@@ -183,8 +198,9 @@
     <p class="pitch boot" style="--d:.28s">Every song you love, one player <span>— downloads, synced lyrics, zero clutter.</span></p>
 
     <div class="dl-block boot" style="--d:.4s">
-      <a class="dl-btn" id="dl-btn" href="https://github.com/lulitaxu/music-player/releases">Download for Android <span class="arr">&darr;</span></a>
-      <p class="dl-meta" id="dl-meta"><strong>Latest build</strong> — available on GitHub</p>
+      <a class="dl-btn" id="dl-btn" href="https://github.com/lulitaxu/music-player/releases/latest/download/arzxsh.apk" download>Download for Android <span class="arr">&darr;</span></a>
+      <p class="dl-meta" id="dl-meta"><strong>Latest build</strong> — Android APK</p>
+      <p class="dl-meta"><a href="https://github.com/lulitaxu/music-player/releases/latest">Release notes &rarr;</a></p>
     </div>
 
   </div>

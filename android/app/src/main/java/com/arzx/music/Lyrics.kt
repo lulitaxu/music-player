@@ -276,6 +276,8 @@ object Lyrics {
             ?: lrclibSearch(track.title, null, track.duration, notes, "raw title")
             ?: ytmLyrics(track, notes)
             ?: neteaseLyrics(cleanTitle, cleanArtist, track.duration, notes)
+            ?: qqLyrics(cleanTitle, cleanArtist, track.duration, notes)
+            ?: kugouLyrics(cleanTitle, cleanArtist, track.duration, notes)
             ?: chartLyrics(cleanTitle, cleanArtist, notes)
             ?: lyricsOvh(cleanTitle, cleanArtist, notes)
             ?: if (changed) lyricsOvh(track.title, track.artist, notes) else null
@@ -344,12 +346,13 @@ object Lyrics {
 
     // ------------------------------------------------------------ providers
 
-    private fun get(url: String): Pair<Int, String> {
+    private fun get(url: String, referer: String? = null): Pair<Int, String> {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 12_000
             readTimeout = 12_000
             setRequestProperty("User-Agent", UA)
             setRequestProperty("Accept", "application/json")
+            if (referer != null) setRequestProperty("Referer", referer)
         }
         try {
             val code = conn.responseCode
@@ -590,6 +593,150 @@ object Lyrics {
             LyricsData(synced, plain, "NetEase")
         } catch (e: Exception) {
             notes += "NetEase: ${shortOutcome(e)}"
+            null
+        }
+    }
+
+    private fun fromLrcText(lrc: String, source: String): LyricsData? {
+        val synced = parseLrc(lrc).takeIf { it.isNotEmpty() }
+        val tagLine = Regex("^\\[[a-zA-Z#]+:.*\\]$")
+        val plain = if (synced != null) {
+            synced.map { it.text }
+        } else {
+            lrc.lines().map { it.trim() }
+                .filter { it.isNotEmpty() && !tagLine.matches(it) }
+        }
+        if (plain.isEmpty()) return null
+        return LyricsData(synced, plain, source)
+    }
+
+    private fun qqLyrics(
+        title: String,
+        artist: String,
+        durationSec: Int,
+        notes: MutableList<String>
+    ): LyricsData? {
+        return try {
+            val q = enc(listOf(title, artist).filter { it.isNotBlank() }.joinToString(" "))
+            val (code, text) = get(
+                "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?w=$q&format=json&n=5",
+                referer = "https://y.qq.com"
+            )
+            if (code != 200) {
+                notes += "QQ Music: HTTP $code"
+                return null
+            }
+            val list = JSONObject(text).optJSONObject("data")?.optJSONObject("song")
+                ?.optJSONArray("list")
+            if (list == null || list.length() == 0) {
+                notes += "QQ Music: 200, no matches"
+                return null
+            }
+            var bestMid: String? = null
+            var bestDiff = Long.MAX_VALUE
+            for (i in 0 until list.length()) {
+                val song = list.optJSONObject(i) ?: continue
+                if (titleSimilarity(title, song.optString("songname", "")) < 45) continue
+                val interval = song.optLong("interval", 0L)
+                val diff = if (durationSec > 0 && interval > 0) {
+                    kotlin.math.abs(interval - durationSec)
+                } else {
+                    30L
+                }
+                if (diff < bestDiff) {
+                    bestDiff = diff
+                    bestMid = song.optString("songmid", "").takeIf { it.isNotEmpty() }
+                }
+            }
+            if (bestMid == null) {
+                notes += "QQ Music: 200, ${list.length()} matches, none close enough"
+                return null
+            }
+            val (lcode, ltext) = get(
+                "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg" +
+                    "?songmid=${enc(bestMid)}&format=json&nobase64=1&g_tk=5381",
+                referer = "https://y.qq.com/portal/player.html"
+            )
+            if (lcode != 200) {
+                notes += "QQ Music lyric: HTTP $lcode"
+                return null
+            }
+            val lrc = JSONObject(ltext).optString("lyric", "").takeIf { it.isNotBlank() }
+            val data = lrc?.let { fromLrcText(it, "QQ Music") }
+            notes += if (data != null) "QQ Music: 200" else "QQ Music lyric: 200, empty"
+            data
+        } catch (e: Exception) {
+            notes += "QQ Music: ${shortOutcome(e)}"
+            null
+        }
+    }
+
+    private fun kugouLyrics(
+        title: String,
+        artist: String,
+        durationSec: Int,
+        notes: MutableList<String>
+    ): LyricsData? {
+        return try {
+            val q = enc(title)
+            val durationMs = if (durationSec > 0) durationSec * 1000 else 0
+            val (code, text) = get(
+                "https://lyrics.kugou.com/search?ver=1&man=yes&client=mobi" +
+                    "&keyword=$q&duration=$durationMs"
+            )
+            if (code != 200) {
+                notes += "Kugou: HTTP $code"
+                return null
+            }
+            val candidates = JSONObject(text).optJSONArray("candidates")
+            if (candidates == null || candidates.length() == 0) {
+                notes += "Kugou: 200, no matches"
+                return null
+            }
+            var best: JSONObject? = null
+            var bestDiff = Long.MAX_VALUE
+            for (i in 0 until candidates.length()) {
+                val cand = candidates.optJSONObject(i) ?: continue
+                if (titleSimilarity(title, cand.optString("song", "")) < 45) continue
+                val candMs = cand.optLong("duration", 0L)
+                val diff = if (durationMs > 0 && candMs > 0) {
+                    kotlin.math.abs(candMs - durationMs) / 1000
+                } else {
+                    30L
+                }
+                if (diff < bestDiff) {
+                    bestDiff = diff
+                    best = cand
+                }
+            }
+            if (best == null) {
+                notes += "Kugou: 200, ${candidates.length()} matches, none close enough"
+                return null
+            }
+            val (dcode, dtext) = get(
+                "https://lyrics.kugou.com/download?ver=1&client=pc" +
+                    "&id=${enc(best.optString("id"))}" +
+                    "&accesskey=${enc(best.optString("accesskey"))}" +
+                    "&fmt=lrc&charset=utf8"
+            )
+            if (dcode != 200) {
+                notes += "Kugou lyric: HTTP $dcode"
+                return null
+            }
+            val content = JSONObject(dtext).optString("content", "")
+            val lrc = try {
+                String(
+                    android.util.Base64.decode(content, android.util.Base64.DEFAULT),
+                    Charsets.UTF_8
+                )
+            } catch (_: Exception) {
+                ""
+            }
+            val data = lrc.takeIf { it.isNotBlank() }?.let { fromLrcText(it, "Kugou") }
+            notes += if (data != null) "Kugou: 200" else "Kugou lyric: 200, empty"
+            data
+        } catch (e: Exception) {
+            notes += "Kugou: ${shortOutcome(e)}"
             null
         }
     }

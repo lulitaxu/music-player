@@ -3137,10 +3137,86 @@ async function loadLyricsForCurrent() {
     if (lyricsTrackId === id) showPlainLyrics("Lyrics could not be loaded.");
   }
 }
+let translitState = { trackId: null, on: false, loading: false, lines: null, original: [], plain: "" };
+const translitCache = new Map();
+function needsTranslit(lines) {
+  let letters = 0, nonLatin = 0;
+  for (const line of lines) for (const ch of line) {
+    if (/\p{L}/u.test(ch)) { letters++; if (ch.codePointAt(0) > 0x024f) nonLatin++; }
+  }
+  return letters > 0 && nonLatin * 4 >= letters;
+}
+function paintTranslit() {
+  const btns = [$("#translitBtn"), $("#panelTranslitBtn")].filter(Boolean);
+  const show = needsTranslit(translitState.original);
+  btns.forEach((b) => {
+    b.classList.toggle("hidden", !show);
+    b.disabled = translitState.loading;
+    b.textContent = translitState.loading ? "…" : translitState.on ? "Original" : "ABC";
+    b.classList.toggle("on", translitState.on);
+    b.title = translitState.on ? "Show original script" : "Transliterate to Latin letters";
+  });
+}
+function applyTranslit() {
+  const texts = translitState.on ? translitState.lines : null;
+  if (syncState.lines.length && syncState.trackId === lyricsTrackId) {
+    const mapped = syncState.lines.map((l, i) => ({
+      t: l.t,
+      text: (texts && texts[i]) || translitState.original[i] || l.text,
+    }));
+    buildSyncedLyrics(mapped);
+  } else if (translitState.plain) {
+    showPlainLyrics(texts ? texts.join("\n") : translitState.plain);
+  }
+  paintTranslit();
+}
+async function toggleTranslit() {
+  if (translitState.loading) return;
+  if (translitState.on) { translitState.on = false; applyTranslit(); return; }
+  if (translitState.lines) { translitState.on = true; applyTranslit(); return; }
+  const id = lyricsTrackId;
+  const cached = translitCache.get(id);
+  if (cached) {
+    translitState.lines = cached;
+    translitState.on = true;
+    applyTranslit();
+    return;
+  }
+  translitState.loading = true;
+  paintTranslit();
+  try {
+    const d = await apiPostJson("/ai/lyrics-transliterate", { lines: translitState.original });
+    if (!d || !Array.isArray(d.lines) || d.lines.length !== translitState.original.length) {
+      throw new Error("bad");
+    }
+    translitCache.set(id, d.lines);
+    if (lyricsTrackId !== id) return;
+    translitState.lines = d.lines;
+    translitState.on = true;
+    applyTranslit();
+  } catch (e) {
+    toast(e && e.status === 409
+      ? "Transliteration needs your own Gemini API key. Add it in Settings."
+      : "Transliteration failed. Tap ABC to retry.");
+  } finally {
+    translitState.loading = false;
+    paintTranslit();
+  }
+}
+$("#translitBtn").onclick = () => toggleTranslit();
+$("#panelTranslitBtn").onclick = () => toggleTranslit();
 function fillLyrics(r) {
+  translitState = {
+    trackId: lyricsTrackId, on: false, loading: false, lines: null,
+    original: r.synced && r.synced.length
+      ? r.synced.map((l) => l.text || "")
+      : (r.lyrics || "").split("\n"),
+    plain: r.lyrics || "",
+  };
   if (r.synced && r.synced.length) buildSyncedLyrics(r.synced);
   else showPlainLyrics(r.lyrics || "No lyrics found for this track.");
   $("#lyricsSource").textContent = r.source ? `Source: ${r.source}` : "";
+  paintTranslit();
 }
 $("#lyricsBtn").onclick = () => {
   const card = $("#lyricsCard");

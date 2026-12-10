@@ -65,8 +65,9 @@ object ArtworkHeal {
             return null
         }
         val healed = stored.copy(
-            artworkSmall = fresh.artworkSmall ?: stored.artworkSmall,
-            artworkLarge = fresh.artworkLarge ?: stored.artworkLarge
+            artworkSmall = ArtworkLoader.sized(fresh.artworkSmall, 226) ?: stored.artworkSmall,
+            artworkLarge = ArtworkLoader.sized(fresh.artworkLarge ?: fresh.artworkSmall, 1080)
+                ?: stored.artworkLarge
         )
         Favorites.replaceArtwork(ctx, healed)
         Playlists.replaceArtwork(ctx, healed)

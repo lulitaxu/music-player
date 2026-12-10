@@ -27,7 +27,7 @@ object TagEmbed {
             var art: Pair<ByteArray, String>? = null
             val artUrls = listOfNotNull(track.artworkLarge, track.artworkSmall).distinct()
             for (url in artUrls) {
-                val bytes = ArtworkLoader.sourceBytes(url) ?: continue
+                val bytes = ArtworkLoader.sourceBytes(ArtworkLoader.sized(url, 1080) ?: url) ?: continue
                 val mime = when {
                     bytes.size > 3 &&
                         bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() &&
