@@ -1988,6 +1988,11 @@ try:
 except Exception:
     _gemini = None
 
+try:
+    import transliterate as _transliterate
+except Exception:
+    _transliterate = None
+
 
 def _ai_unavailable():
     raise HTTPException(503, "Smart features are unavailable on this install.")
@@ -2179,8 +2184,6 @@ async def ai_lyrics_insight(request: Request):
 
 @app.post("/ai/lyrics-transliterate")
 async def ai_lyrics_transliterate(request: Request):
-    if _gemini is None:
-        _ai_unavailable()
     body = await _ai_body(request)
     lines = body.get("lines")
     if not isinstance(lines, list) or not lines or len(lines) > 120 \
@@ -2188,6 +2191,15 @@ async def ai_lyrics_transliterate(request: Request):
         raise HTTPException(400, "Those lyrics could not be read. Retry.")
     if sum(len(line) for line in lines) > 12000:
         raise HTTPException(400, "Those lyrics are too long to transliterate in one go.")
+    if _transliterate is not None:
+        offline = _transliterate.transliterate(lines)
+        if offline is not None and len(offline) == len(lines):
+            return {"lines": offline}
+    if _gemini is None:
+        raise HTTPException(
+            409,
+            "This script needs Gemini to transliterate. Add your own Gemini key in Settings.",
+        )
     _ai_key_or_409()
     from starlette.concurrency import run_in_threadpool
     import hashlib

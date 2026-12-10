@@ -23,6 +23,7 @@ modules:
       - install -Dm644 ytmusic-backend/app.py /app/share/arzxsh/ytmusic-backend/app.py
       - install -Dm644 ytmusic-backend/sync.py /app/share/arzxsh/ytmusic-backend/sync.py
       - install -Dm644 ytmusic-backend/gemini.py /app/share/arzxsh/ytmusic-backend/gemini.py
+      - install -Dm644 ytmusic-backend/transliterate.py /app/share/arzxsh/ytmusic-backend/transliterate.py
       - mkdir -p /app/share/arzxsh/linux && cp -r linux/app /app/share/arzxsh/linux/app
       - install -Dm644 linux/shell/arzxsh_shell.py /app/share/arzxsh/shell/arzxsh_shell.py
       - install -Dm644 me.arafatarzu.arzxsh.desktop /app/share/applications/me.arafatarzu.arzxsh.desktop

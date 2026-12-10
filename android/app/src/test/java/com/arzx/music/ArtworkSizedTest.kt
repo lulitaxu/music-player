@@ -42,6 +42,39 @@ class ArtworkSizedTest {
     }
 
     @Test
+    fun googleusercontentNoSizeSegment() {
+        assertEquals(
+            "https://yt3.googleusercontent.com/abc=w1080-h1080",
+            ArtworkLoader.sized("https://yt3.googleusercontent.com/abc", 1080)
+        )
+        assertEquals(
+            "https://yt3.googleusercontent.com/abc=w1080-h1080?x=1",
+            ArtworkLoader.sized("https://yt3.googleusercontent.com/abc?x=1", 1080)
+        )
+        assertEquals(
+            "https://lh3.googleusercontent.com/abc=w1080-h1080-l90-rj",
+            ArtworkLoader.sized("https://lh3.googleusercontent.com/abc=w120-l90-rj", 1080)
+        )
+    }
+
+    @Test
+    fun bestLargePrefersSquareArt() {
+        val small = "https://yt3.googleusercontent.com/abc=w120-h120-l90-rj"
+        val large = "https://i.ytimg.com/vi/E8zOp4Kqcls/maxresdefault.jpg"
+        assertEquals(
+            "https://yt3.googleusercontent.com/abc=w1080-h1080-l90-rj",
+            ArtworkLoader.bestLarge(small, large, 1080)
+        )
+        assertEquals(large, ArtworkLoader.fallbackLarge(small, large, 1080))
+        assertEquals(
+            large,
+            ArtworkLoader.bestLarge("https://i.ytimg.com/vi/E8zOp4Kqcls/mqdefault.jpg", large, 1080)
+        )
+        assertNull(ArtworkLoader.bestLarge(null, null, 1080))
+        assertNull(ArtworkLoader.fallbackLarge(small, small, 1080))
+    }
+
+    @Test
     fun passthrough() {
         assertNull(ArtworkLoader.sized(null, 1080))
         assertEquals(

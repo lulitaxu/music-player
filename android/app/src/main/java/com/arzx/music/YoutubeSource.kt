@@ -170,7 +170,11 @@ object YoutubeSource {
                     // it becomes the large art; every loader call
                     // that uses it passes artworkSmall as fallback,
                     // so a 404 lands on hq instead of a blank.
-                    artworkLarge = "https://i.ytimg.com/vi/$videoId/maxresdefault.jpg",
+                    artworkLarge = ArtworkLoader.bestLarge(
+                        small?.url,
+                        "https://i.ytimg.com/vi/$videoId/maxresdefault.jpg",
+                        1080
+                    ),
                     source = SOURCE_YOUTUBE,
                     artistId = artistId
                 )
@@ -245,7 +249,11 @@ object YoutubeSource {
             artist = extractor.uploaderName ?: "",
             duration = extractor.length.toInt().coerceAtLeast(0),
             artworkSmall = small?.url,
-            artworkLarge = "https://i.ytimg.com/vi/$videoId/maxresdefault.jpg",
+            artworkLarge = ArtworkLoader.bestLarge(
+                small?.url,
+                "https://i.ytimg.com/vi/$videoId/maxresdefault.jpg",
+                1080
+            ),
             source = SOURCE_YOUTUBE
         )
     }

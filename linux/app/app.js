@@ -1686,7 +1686,7 @@ function renderSettings() {
       <div class="setting-row">
         <div>
           <div class="setting-name">Smart features</div>
-          <div class="setting-desc">Vibe playlists, lyrics explanations and smart picks run on your own Gemini API key. The key is stored only on this computer in a private file. It is never synced and never shown again after you save it. You can get a key free from Google AI Studio.</div>
+          <div class="setting-desc">Lyrics transliteration (ABC) works offline on this computer, no key needed. Vibe playlists, lyrics explanations and smart picks run on your own Gemini API key. The key is stored only on this computer in a private file. It is never synced and never shown again after you save it. You can get a key free from Google AI Studio.</div>
           <div class="setting-desc" id="aiKeyStatus">Checking smart features…</div>
         </div>
       </div>
@@ -3009,6 +3009,8 @@ $("#panelInsightBtn").onclick = () => loadInsight();
 function resetLyrics(track) {
   lyricsTrackId = track.id;
   resetInsight(track);
+  translitState = { trackId: track.id, on: false, loading: false, lines: null, original: [], plain: "" };
+  paintTranslit();
   clearSyncedLyrics();
   if (!$("#nowPlaying").classList.contains("hidden")) showNpLyrics();
   else {
@@ -3196,7 +3198,7 @@ async function toggleTranslit() {
     applyTranslit();
   } catch (e) {
     toast(e && e.status === 409
-      ? "Transliteration needs your own Gemini API key. Add it in Settings."
+      ? "This script needs Gemini to transliterate. Add your own Gemini API key in Settings."
       : "Transliteration failed. Tap ABC to retry.");
   } finally {
     translitState.loading = false;

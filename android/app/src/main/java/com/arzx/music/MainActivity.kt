@@ -170,7 +170,16 @@ object ArtworkLoader {
             if (wh.containsMatchIn(url)) return url.replace(wh, "=w$width-h$width")
             val sq = Regex("=s\\d+")
             if (sq.containsMatchIn(url)) return url.replace(sq, "=s$width")
-            return url
+            val wOnly = Regex("=w\\d+")
+            if (wOnly.containsMatchIn(url)) return url.replace(wOnly, "=w$width-h$width")
+            val hOnly = Regex("=h\\d+")
+            if (hOnly.containsMatchIn(url)) return url.replace(hOnly, "=w$width-h$width")
+            val q = url.indexOf('?')
+            return if (q >= 0) {
+                url.substring(0, q) + "=w$width-h$width" + url.substring(q)
+            } else {
+                "$url=w$width-h$width"
+            }
         }
         if (url.contains("i.ytimg.com/vi/")) {
             val name = when {
@@ -195,6 +204,19 @@ object ArtworkLoader {
 
     private fun fetchUrl(url: String?, bucket: Int): String? =
         if (dataSaver) url else sized(url, minOf(bucket, 1440))
+
+    fun bestLarge(small: String?, large: String?, width: Int): String? {
+        val square = listOf(large, small).firstOrNull {
+            it != null && it.contains("googleusercontent.com")
+        }
+        return sized(square ?: large ?: small, width)
+    }
+
+    fun fallbackLarge(small: String?, large: String?, width: Int): String? {
+        val primary = bestLarge(small, large, width)
+        val other = listOf(large, small).firstOrNull { it != null && sized(it, width) != primary }
+        return sized(other, width)
+    }
 
     fun sourceBytes(url: String): ByteArray? = downloadBytes(url)
 
@@ -352,12 +374,22 @@ object ArtworkLoader {
             }
         }
         decodeShared(fetch, bucket, exec) { bmp ->
-            if (bmp != null) {
+            val tooSmall = bmp != null && targetPx > 512 &&
+                maxOf(bmp.width, bmp.height) < targetPx * 3 / 5
+            if (bmp != null && !tooSmall) {
                 deliver(bmp)
             } else if (!fetchFallback.isNullOrEmpty() && fetchFallback != fetch) {
                 decodeShared(fetchFallback, bucket, exec) { fb ->
-                    if (fb != null) deliver(fb) else healFailed()
+                    when {
+                        fb != null && (bmp == null ||
+                            maxOf(fb.width, fb.height) > maxOf(bmp.width, bmp.height)) ->
+                            deliver(fb)
+                        bmp != null -> deliver(bmp)
+                        else -> healFailed()
+                    }
                 }
+            } else if (bmp != null) {
+                deliver(bmp)
             } else {
                 healFailed()
             }
@@ -3803,8 +3835,9 @@ class MainActivity : Activity() {
         }
         box.addView(
             label(
-                "Smart features use your own Gemini key from Google AI Studio. " +
-                    "It is encrypted and stored only on this device, and sent only to Google when a feature runs.",
+                "Vibe playlists, lyrics insight and smart picks use your own Gemini key from Google AI Studio. " +
+                    "Lyrics transliteration works offline without a key. " +
+                    "The key is encrypted and stored only on this device, and sent only to Google when a feature runs.",
                 13.5f, white50
             )
         )
@@ -5705,7 +5738,8 @@ class MainActivity : Activity() {
         content.addView(settingsGroupHeader("Smart features"))
         content.addView(
             label(
-                "Vibe playlists, lyrics insight and smart picks run on your own Gemini key. " +
+                "Lyrics transliteration (ABC) works offline on this device, no key needed. " +
+                    "Vibe playlists, lyrics insight and smart picks run on your own Gemini key. " +
                     "The key is stored only on this device and sent only to Google when a feature runs.",
                 13f, white50
             ).apply { setPadding(0, 0, 0, dp(6)) }
@@ -10373,7 +10407,7 @@ class MainActivity : Activity() {
             // snapped an in-progress seek bar back to 0:00 on
             // every one of them.
             if (trackChanged) {
-                ArtworkLoader.load(hero, npArtwork, t.artworkSmall, resources.displayMetrics.widthPixels) {
+                ArtworkLoader.load(hero, npArtwork, heroFallbackArt(t), resources.displayMetrics.widthPixels) {
                     fadeInNpArtwork()
                 }
                 ArtworkLoader.loadBlurred(hero, npBackdrop)
@@ -10416,6 +10450,14 @@ class MainActivity : Activity() {
             // About-the-artist card (0.6.17): follows the same
             // current-track refresh; internally lazy and cached.
             updateNpAbout(t)
+        }
+        if (::lyricsOverlay.isInitialized && LyricsFollow.shouldFollow(
+                lyricsOverlay.visibility == View.VISIBLE,
+                lyricsTrack?.let { Downloads.key(it) },
+                Downloads.key(t)
+            )
+        ) {
+            showLyrics(followTrackChange = true)
         }
         // Built-in EQ follows the player (0.6.8): re-attach the
         // effects when the audio session changes. Owner-only,
@@ -11016,7 +11058,11 @@ class MainActivity : Activity() {
      *  small rendition, honestly trading quality for bytes. */
     private fun heroArt(t: Track): String? =
         if (dataSaverOn()) t.artworkSmall ?: t.artworkLarge
-        else sizedArtwork(t.artworkLarge ?: t.artworkSmall, 1080)
+        else ArtworkLoader.bestLarge(t.artworkSmall, t.artworkLarge, 1080)
+
+    private fun heroFallbackArt(t: Track): String? =
+        if (dataSaverOn()) t.artworkLarge
+        else ArtworkLoader.fallbackLarge(t.artworkSmall, t.artworkLarge, 1080)
 
     /** Artwork URL for page headers and banners (album, artist,
      *  playlist pages): the w1080 rendition, same as Now Playing.
@@ -11029,7 +11075,7 @@ class MainActivity : Activity() {
      *  Data saver keeps the small rendition. */
     private fun headerArtUrl(large: String?, small: String?): String? =
         if (dataSaverOn()) small ?: large
-        else sizedArtwork(large ?: small, 1080)
+        else ArtworkLoader.bestLarge(small, large, 1080)
 
     // ---------------------------------------------------------------- menus, queue screen, sleep timer, downloads
 
@@ -13540,15 +13586,6 @@ class MainActivity : Activity() {
             applyTranslitTexts()
             return
         }
-        if (!GeminiStore.hasKey(this)) {
-            lyricsInsightKey = trackKey(track)
-            renderInsightMessage(
-                "Transliteration runs on your own Gemini key. It is stored only on this device.",
-                "Open Settings",
-                track
-            )
-            return
-        }
         val lines = lyricsOriginalLines
         if (lines.isEmpty()) return
         val cacheKey = trackKey(track) + "_" + lines.joinToString("\n").hashCode().toString(16)
@@ -13557,10 +13594,13 @@ class MainActivity : Activity() {
         updateTranslitButton()
         lyricsExecutor.execute {
             val cached = GeminiTranslitCache.get(this@MainActivity, cacheKey)
-            val result = if (cached != null && cached.size == lines.size) {
-                GeminiResult.Ok(cached)
-            } else {
-                Gemini.transliterate(this@MainActivity, lines)
+            val offline = if (cached == null) OfflineTransliterate.transliterate(lines) else null
+            val result = when {
+                cached != null && cached.size == lines.size -> GeminiResult.Ok(cached)
+                offline != null && offline.size == lines.size -> GeminiResult.Ok(offline)
+                GeminiStore.hasKey(this@MainActivity) ->
+                    Gemini.transliterate(this@MainActivity, lines)
+                else -> GeminiResult.NoKey
             }
             if (result is GeminiResult.Ok) {
                 GeminiTranslitCache.put(this@MainActivity, cacheKey, result.value)
@@ -13580,7 +13620,7 @@ class MainActivity : Activity() {
                         updateTranslitButton()
                         lyricsInsightKey = trackKey(track)
                         renderInsightMessage(
-                            "Transliteration runs on your own Gemini key. It is stored only on this device.",
+                            "This script needs Gemini to transliterate. Add your own Gemini key in Settings, or keep the original lyrics.",
                             "Open Settings",
                             track
                         )
@@ -13625,7 +13665,7 @@ class MainActivity : Activity() {
      * plain lyrics are labeled "Not synchronized" — timing is never
      * invented. A miss says "Lyrics unavailable", plainly.
      */
-    private fun showLyrics() {
+    private fun showLyrics(followTrackChange: Boolean = false) {
         val t = current ?: run {
             Toast.makeText(this, "Nothing playing", Toast.LENGTH_SHORT).show()
             return
@@ -13653,7 +13693,7 @@ class MainActivity : Activity() {
         // first frame, so what is underneath is never visible
         // through it.
         lyricsOverlay.alpha = 1f
-        if (springsOff()) {
+        if (springsOff() || followTrackChange) {
             lyricsOverlay.translationY = 0f
         } else {
             lyricsOverlay.translationY = dp(24).toFloat()
@@ -13675,8 +13715,18 @@ class MainActivity : Activity() {
         lyricsInsightToken++
         lyricsTranslitToken++
         lyricsTranslitLoading = false
+        lyricsTranslitLines = null
+        lyricsTranslitOn = false
+        lyricsOriginalLines = emptyList()
+        lyricsPlainViews = emptyList()
         lyricsInsightKey = null
         lyricsInsightLoading = false
+        if (::lyricsScroll.isInitialized) {
+            lyricsScrollAnim?.cancel()
+            lyricsScrollAnim = null
+            lyricsScroll.scrollTo(0, 0)
+        }
+        if (::lyricsTranslitBtn.isInitialized) lyricsTranslitBtn.visibility = View.GONE
         if (::lyricsInsightBox.isInitialized) {
             lyricsInsightBox.removeAllViews()
             lyricsInsightBox.visibility = View.GONE
