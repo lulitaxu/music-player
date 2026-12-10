@@ -208,9 +208,15 @@ function applySyncState(state) {
     }
     if (Array.isArray(state.pinned)) store.set("arzxsh.pinnedPlaylists", state.pinned);
     if (state.settings && typeof state.settings === "object") {
-      ["name", "theme", "accentMode", "customAccent", "vizStyle", "motion", "crossfade", "animatedArt"].forEach((k) => {
-        if (state.settings[k] !== undefined) settings[k] = state.settings[k];
-      });
+      const s = state.settings;
+      if (typeof s.name === "string") settings.name = s.name.trim().slice(0, 40);
+      if (["midnight", "graphite", "espresso", "forest"].includes(s.theme)) settings.theme = s.theme;
+      if (["artwork", "red", "custom"].includes(s.accentMode)) settings.accentMode = s.accentMode;
+      if (/^#[0-9a-f]{6}$/i.test(s.customAccent || "")) settings.customAccent = s.customAccent;
+      if (["bars", "wave", "off"].includes(s.vizStyle)) settings.vizStyle = s.vizStyle;
+      if (["full", "reduced"].includes(s.motion)) settings.motion = s.motion;
+      if (Number.isFinite(s.crossfade)) settings.crossfade = Math.max(0, Math.min(12, Math.round(s.crossfade)));
+      if (typeof s.animatedArt === "boolean") settings.animatedArt = s.animatedArt;
       try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch {}
       applySettings(false);
     }
@@ -816,7 +822,7 @@ function smartReorder(list) {
 
 function greeting() {
   const h = new Date().getHours();
-  const name = settings.name ? `, ${settings.name}` : "";
+  const name = settings.name ? `, ${esc(settings.name)}` : "";
   const day = Math.floor(Date.now() / 86400000);
   const pick = (arr) => arr[day % arr.length];
   if (h >= 22 || h < 4) return [`Good night${name}`, pick([

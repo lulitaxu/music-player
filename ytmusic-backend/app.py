@@ -23,7 +23,7 @@ import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urljoin, urlsplit
 
 import requests
 import yt_dlp
@@ -93,17 +93,26 @@ threading.Thread(target=_prewarm_ytm, daemon=True).start()
 #     so classic rebinding dies here.
 #  2. Per-run token: launchers (linux/run.sh, the CLI) generate a
 #     random token, pass it via ARZXSH_API_TOKEN, and their clients
-#     send it as X-Arzxsh-Token. It is required (when configured) on
-#     every mutating request and on the /local enumeration: a drive-by
-#     cross-origin POST is a CORS-safelisted simple request and cannot
-#     set a custom header, so it can never present the token. Media
-#     GETs (/audio, /local/file, /local/art) cannot carry headers from
-#     <audio>/<img> elements; they rely on the Host allowlist, the
-#     absence of CORS headers, and (for local files) unguessable
-#     per-run ids. With no token configured (bare uvicorn dev run)
-#     the Host allowlist and headers still apply.
+#     send it as X-Arzxsh-Token. It is required on every mutating
+#     request and on the /local enumeration: a drive-by cross-origin
+#     POST is a CORS-safelisted simple request and cannot set a custom
+#     header, so it can never present the token. Media GETs (/audio,
+#     /local/file, /local/art) cannot carry headers from <audio>/<img>
+#     elements; they rely on the Host allowlist, the absence of CORS
+#     headers, and (for local files) unguessable per-run ids. A token
+#     always exists: if ARZXSH_API_TOKEN is unset (bare uvicorn dev
+#     run) an ephemeral one is generated at startup and logged once,
+#     so "no token configured" never means "no token required"
+#     (audit 2026-12-10).
 #  3. Baseline security headers on every response.
 _API_TOKEN = os.environ.get("ARZXSH_API_TOKEN", "").strip()
+if not _API_TOKEN:
+    _API_TOKEN = secrets.token_urlsafe(32)
+    logger.warning(
+        "ARZXSH_API_TOKEN is not set: generated an ephemeral per-run "
+        "token for this run: %s — same-machine clients can also read "
+        "it from /ui-config. Set ARZXSH_API_TOKEN (as linux/run.sh "
+        "and the CLI do) for a token you control.", _API_TOKEN)
 _ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _CSP = (
     "default-src 'self'; script-src 'self'; "
@@ -147,14 +156,13 @@ async def _guard(request: Request, call_next):
         return JSONResponse({"detail": "host not allowed"}, status_code=400)
     if request.url.path.startswith(_EXPENSIVE_PREFIXES) and not _rate_ok():
         return JSONResponse({"detail": "rate limit exceeded"}, status_code=429)
-    if _API_TOKEN:
-        needs_token = request.method in ("POST", "PUT", "PATCH", "DELETE") \
-            or request.url.path == "/local" \
-            or (request.url.path.startswith("/sync/")
-                and request.url.path != "/sync/auth/callback")
-        if needs_token and not hmac.compare_digest(
-                request.headers.get("x-arzxsh-token", ""), _API_TOKEN):
-            return JSONResponse({"detail": "missing or bad token"}, status_code=403)
+    needs_token = request.method in ("POST", "PUT", "PATCH", "DELETE") \
+        or request.url.path == "/local" \
+        or (request.url.path.startswith("/sync/")
+            and request.url.path != "/sync/auth/callback")
+    if needs_token and not hmac.compare_digest(
+            request.headers.get("x-arzxsh-token", ""), _API_TOKEN):
+        return JSONResponse({"detail": "missing or bad token"}, status_code=403)
     response = await call_next(request)
     response.headers.setdefault("x-content-type-options", "nosniff")
     response.headers.setdefault("x-frame-options", "DENY")
@@ -482,10 +490,14 @@ _VIDEO_ID_CHARS = frozenset(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 
 
+def _valid_video_id(video_id: str) -> bool:
+    return 6 <= len(video_id) <= 20 \
+        and all(c in _VIDEO_ID_CHARS for c in video_id)
+
+
 @app.get("/song/{video_id}")
 def song(video_id: str):
-    if not (6 <= len(video_id) <= 20
-            and all(c in _VIDEO_ID_CHARS for c in video_id)):
+    if not _valid_video_id(video_id):
         raise HTTPException(404, "video not found")
 
     def run():
@@ -557,7 +569,8 @@ def _resolve_stream(video_id: str) -> dict:
 def stream(video_id: str):
     """Resolve a playable audio URL server-side. Cached briefly; signed
     googlevideo URLs expire, so the TTL stays short."""
-
+    if not _valid_video_id(video_id):
+        raise HTTPException(404, "video not found")
     try:
         return cached(f"stream:{video_id}", 300, lambda: _resolve_stream(video_id))
     except Exception as e:
@@ -577,6 +590,8 @@ def audio(video_id: str, request: Request):
     the requested video id is ever fetched — this is not a general
     relay, and the server binds to localhost in the shipped run
     script."""
+    if not _valid_video_id(video_id):
+        raise HTTPException(404, "video not found")
     try:
         resolved = cached(f"stream:{video_id}", 300, lambda: _resolve_stream(video_id))
     except Exception as e:
@@ -1057,7 +1072,8 @@ def _scan_local() -> list[dict]:
     registry: dict[str, Path] = {}
     if _MUSIC_DIR.is_dir():
         for p in sorted(_MUSIC_DIR.rglob("*")):
-            if p.is_file() and p.suffix.lower() in _AUDIO_EXTS:
+            if p.is_file() and not p.is_symlink() \
+                    and p.suffix.lower() in _AUDIO_EXTS:
                 registry[_local_id(p)] = p
     _local_registry = registry
     return [_local_track(p) for p in registry.values()]
@@ -1298,13 +1314,52 @@ def _lrc_text(synced) -> str | None:
     return "\n".join(out)
 
 
+_ART_MAX_BYTES = 10 * 1024 * 1024
+
+
+def _art_url_allowed(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+    except Exception:
+        return False
+    if parts.scheme != "https":
+        return False
+    host = (parts.hostname or "").lower()
+    return host == "i.ytimg.com" \
+        or host == "googleusercontent.com" \
+        or host.endswith(".googleusercontent.com")
+
+
 def _fetch_art_bytes(url: str):
-    if not url:
+    if not url or not _art_url_allowed(url):
         return None
     try:
-        r = requests.get(url, headers={"User-Agent": _LRCLIB_UA}, timeout=8)
-        r.raise_for_status()
-        data = r.content
+        data = None
+        current = url
+        for _ in range(4):
+            with requests.get(current, headers={"User-Agent": _LRCLIB_UA},
+                              timeout=8, stream=True,
+                              allow_redirects=False) as r:
+                if r.status_code in (301, 302, 303, 307, 308):
+                    location = r.headers.get("location")
+                    if not location:
+                        return None
+                    current = urljoin(current, location)
+                    if not _art_url_allowed(current):
+                        return None
+                    continue
+                r.raise_for_status()
+                chunks = []
+                total = 0
+                for chunk in r.iter_content(chunk_size=65536):
+                    total += len(chunk)
+                    if total > _ART_MAX_BYTES:
+                        return None
+                    chunks.append(chunk)
+                data = b"".join(chunks)
+            break
+        if data is None:
+            return None
     except Exception:
         if "maxresdefault" in url:
             return _fetch_art_bytes(url.replace("maxresdefault", "hqdefault"))

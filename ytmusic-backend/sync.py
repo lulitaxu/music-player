@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -241,7 +242,8 @@ class SupabaseClient:
         return f"{self.config.url}/auth/v1/authorize?{query}"
 
     def finish_auth(self, code, state):
-        if not self._pkce or not state or state != self._pkce.get("state"):
+        if not self._pkce or not state or not hmac.compare_digest(
+                state, self._pkce.get("state") or ""):
             raise SyncError("That sign-in link is no longer valid. Start sign-in again.")
         verifier = self._pkce["verifier"]
         self._pkce = {}
