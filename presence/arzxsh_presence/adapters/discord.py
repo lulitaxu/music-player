@@ -1,0 +1,137 @@
+from __future__ import annotations
+
+import json
+import os
+import socket
+import struct
+import tempfile
+import time
+import uuid
+
+from .base import Adapter
+
+OP_HANDSHAKE = 0
+OP_FRAME = 1
+ACTIVITY_LISTENING = 2
+
+
+def build_activity(event):
+    activity = {
+        "type": ACTIVITY_LISTENING,
+        "details": event.title[:128],
+        "state": (event.artist or "arzxsh")[:128],
+        "timestamps": {"start": int(event.started_at * 1000)},
+        "instance": False,
+    }
+    if event.duration_ms > 0:
+        activity["timestamps"]["end"] = int(event.started_at * 1000) + event.duration_ms
+    if event.cover_url:
+        activity["assets"] = {"large_image": event.cover_url}
+        if event.album:
+            activity["assets"]["large_text"] = event.album[:128]
+    return activity
+
+
+def build_set_activity(event, pid=None):
+    return {
+        "cmd": "SET_ACTIVITY",
+        "args": {
+            "pid": pid if pid is not None else os.getpid(),
+            "activity": build_activity(event) if event.type == "playing" else None,
+        },
+        "nonce": uuid.uuid4().hex,
+    }
+
+
+def _ipc_paths():
+    bases = []
+    for var in ("XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"):
+        value = os.environ.get(var)
+        if value:
+            bases.append(value)
+    bases.append(tempfile.gettempdir())
+    seen = set()
+    for base in bases:
+        if base in seen:
+            continue
+        seen.add(base)
+        for index in range(10):
+            yield os.path.join(base, f"discord-ipc-{index}")
+
+
+class DiscordAdapter(Adapter):
+    name = "discord"
+
+    def __init__(self, client_id):
+        self.client_id = str(client_id or "").strip()
+        self.enabled = bool(self.client_id)
+        self.disabled_reason = "" if self.enabled else "DISCORD_CLIENT_ID not set; create an app named arzxsh at discord.com/developers/applications"
+        self._sock = None
+        self._last_connect_attempt = 0.0
+
+    def _send(self, opcode, payload):
+        data = json.dumps(payload).encode("utf-8")
+        self._sock.sendall(struct.pack("<II", opcode, len(data)) + data)
+
+    def _recv(self):
+        header = self._sock.recv(8)
+        if len(header) < 8:
+            raise ConnectionError("discord ipc closed")
+        opcode, length = struct.unpack("<II", header)
+        body = b""
+        while len(body) < length:
+            chunk = self._sock.recv(length - len(body))
+            if not chunk:
+                raise ConnectionError("discord ipc closed")
+            body += chunk
+        return opcode, json.loads(body.decode("utf-8"))
+
+    def _connect(self):
+        now = time.time()
+        if now - self._last_connect_attempt < 5:
+            return False
+        self._last_connect_attempt = now
+        for path in _ipc_paths():
+            if not os.path.exists(path):
+                continue
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(3)
+            try:
+                sock.connect(path)
+                self._sock = sock
+                self._send(OP_HANDSHAKE, {"v": 1, "client_id": self.client_id})
+                self._recv()
+                return True
+            except (OSError, ConnectionError, ValueError):
+                sock.close()
+                self._sock = None
+        return False
+
+    def handle(self, event):
+        if not self.enabled:
+            return f"disabled: {self.disabled_reason}"
+        for attempt in range(2):
+            if self._sock is None and not self._connect():
+                return "discord not reachable"
+            try:
+                self._send(OP_FRAME, build_set_activity(event))
+                self._recv()
+                return "ok"
+            except (OSError, ConnectionError, ValueError):
+                self.close()
+                if attempt == 1:
+                    return "discord ipc error"
+        return "discord ipc error"
+
+    def hide(self):
+        from ..events import NowPlayingEvent
+
+        return self.handle(NowPlayingEvent(type="stopped"))
+
+    def close(self):
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None

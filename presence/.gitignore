@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+.env
+ig-session.json
+*session*.json

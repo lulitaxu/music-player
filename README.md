@@ -18,6 +18,14 @@ One library for everything you listen to: a huge streaming catalog, a deep fallb
 
 Catalog browsing and stream resolution run entirely on-device, using the same internal client interfaces the official apps use, with a secondary on-device resolver. Playback runs on Media3 ExoPlayer, and stream requests go out with the same client identity that resolved them. Synced lyrics are fetched from open lyrics databases with a fallback chain. Nothing about your listening goes anywhere except the requests a normal client would make.
 
+## Listening presence
+
+Optional, off by default: show what you are playing on Discord (Rich Presence) and as an Instagram Note, with per-service toggles, hide-this-song, hide-for-an-hour and private session controls in Settings on Android, desktop and CLI. It runs through a small local bridge in [`presence/`](presence/README.md):
+
+```sh
+cd presence && python3 -m arzxsh_presence.server
+```
+
 ## Status
 
 Personal project under active development. Android is the lead platform (built and tested on a Realme 8); an iOS sibling build lives in this repo too.
