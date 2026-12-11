@@ -103,6 +103,15 @@ python3 scripts/setup_instagram_session.py
 
 It reads your password with hidden input, uses it once to log in, never stores it, and saves only the session file (chmod 600). Never commit or share that file; it is a full login to your account.
 
+If your two-factor login only offers approve-from-device and gives no code, choose option 2 in the script and import an existing session instead:
+
+1. On your own computer, open instagram.com in your browser and log in as the account you want to use.
+2. Open developer tools (F12), go to Application (Chrome/Edge/Brave) or Storage (Firefox), then Cookies, then `https://www.instagram.com`.
+3. Copy the value of the `sessionid` cookie.
+4. Run the setup script, choose `2`, and paste it at the hidden prompt.
+
+The sessionid is a full login credential, same as your password. Paste it only into the script on your own machine, never share it, never commit it, never send it to anyone. The script uses it once, never stores or prints it, and saves only the resulting session file (chmod 600). If it stops working later, log in again in the browser and repeat with a fresh sessionid.
+
 3. Run with `ARZXSH_IG_SESSION_FILE=/path/to/ig-session.json`. Dry-run stays ON until you explicitly set `ARZXSH_IG_DRY_RUN=0`. In dry-run the adapter logs what it would post and touches nothing.
 4. Safety rails, always on: minimum 180 seconds between Notes (configurable via `ARZXSH_IG_MIN_INTERVAL`, floor 60), only on track change, same track never re-posted, 60 character truncation. Fast skipping queues only the latest track; stale tracks are dropped and the queued one posts when the interval passes. Pause/stop clears the queue. If instagrapi is missing or the session file is missing, unloadable, or rejected, the adapter disables itself cleanly and the bridge keeps running; `GET /health` reports the reason. Notes expire on their own after 24 hours; pause/stop does not delete the Note, it just stops updating it.
 

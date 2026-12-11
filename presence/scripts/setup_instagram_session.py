@@ -45,10 +45,17 @@ def login_with_2fa(client, username, password, prompt=input):
     return None
 
 
+def login_by_sessionid(client, sessionid):
+    ok = client.login_by_sessionid(sessionid)
+    if ok is False:
+        raise ValueError("sessionid rejected")
+    return None
+
+
 def main():
     print("arzxsh-presence Instagram session setup")
-    print("Run this on your own machine only. Your password is read with")
-    print("hidden input, used once to log in, and never stored. Only the")
+    print("Run this on your own machine only. Your password or sessionid")
+    print("is read with hidden input, used once, and never stored. Only the")
     print("session file is saved, and it is a full login to the account:")
     print("keep it private, never commit it, never share it.")
     print("Automating Instagram violates its Terms of Service and the")
@@ -62,22 +69,50 @@ def main():
     default_path = Path.home() / ".config" / "arzxsh-presence" / "ig-session.json"
     raw_path = input(f"Session file path [{default_path}]: ").strip()
     path = Path(raw_path).expanduser() if raw_path else default_path
-    username = input("Instagram username: ").strip()
-    if not username:
-        print("Username is required.", file=sys.stderr)
-        return 1
-    password = getpass.getpass("Instagram password (hidden, never stored): ")
-    if not password:
-        print("Password is required.", file=sys.stderr)
+    print("How do you want to log in?")
+    print("  1) Username and password")
+    print("  2) Sessionid from your own logged-in browser")
+    print("     (use this when 2FA only offers approve-from-device, no code)")
+    choice = input("Choose 1 or 2 [1]: ").strip() or "1"
+    if choice not in ("1", "2"):
+        print("Choose 1 or 2. Nothing was saved.", file=sys.stderr)
         return 1
     client = Client()
-    try:
-        result = login_with_2fa(client, username, password)
-    except Exception as exc:
-        print(f"Login failed: {type(exc).__name__}. Nothing was saved.", file=sys.stderr)
-        return 1
-    finally:
-        password = ""
+    result = None
+    if choice == "2":
+        print("The sessionid is a full login credential. Paste it only here,")
+        print("on your own machine. Never share it or commit it anywhere.")
+        sessionid = getpass.getpass("Instagram sessionid (hidden, never stored): ").strip()
+        if not sessionid:
+            print("Sessionid is required.", file=sys.stderr)
+            return 1
+        try:
+            result = login_by_sessionid(client, sessionid)
+        except Exception as exc:
+            if _is_challenge(exc):
+                result = "challenge"
+            else:
+                print(f"Login failed: {type(exc).__name__}. Nothing was saved.", file=sys.stderr)
+                print("Check the sessionid is current and from instagram.com.", file=sys.stderr)
+                return 1
+        finally:
+            sessionid = ""
+    else:
+        username = input("Instagram username: ").strip()
+        if not username:
+            print("Username is required.", file=sys.stderr)
+            return 1
+        password = getpass.getpass("Instagram password (hidden, never stored): ")
+        if not password:
+            print("Password is required.", file=sys.stderr)
+            return 1
+        try:
+            result = login_with_2fa(client, username, password)
+        except Exception as exc:
+            print(f"Login failed: {type(exc).__name__}. Nothing was saved.", file=sys.stderr)
+            return 1
+        finally:
+            password = ""
     if result == "challenge":
         print("Instagram wants a security check on this login.", file=sys.stderr)
         print("Open the Instagram app, approve the login or finish the", file=sys.stderr)
