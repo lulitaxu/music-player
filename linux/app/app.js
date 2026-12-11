@@ -248,36 +248,23 @@ function presenceSuppressed(track) {
   }
   return false;
 }
-function sendPresence(url, body, timeoutMs, token = presenceConfig.token) {
+function sendPresence(bridge, path, body, timeoutMs, token = presenceConfig.token) {
   const payload = JSON.stringify(body);
-  const attempt = (options) => {
-    const ctl = new AbortController();
-    setTimeout(() => ctl.abort(), timeoutMs);
-    return fetch(url, { method: "POST", body: payload, signal: ctl.signal, keepalive: true, ...options });
-  };
-  try {
-    const headers = { "Content-Type": "application/json" };
-    if (token) headers["X-Presence-Token"] = token;
-    const sent = attempt({ headers });
-    if (token) {
-      sent.catch(() => {});
-    } else {
-      sent.catch(() => {
-        try {
-          attempt({ headers: { "Content-Type": "text/plain;charset=UTF-8" }, mode: "no-cors" }).catch(() => {});
-        } catch {}
-      });
-    }
-  } catch {}
+  tokenReady.then(() => {
+    try {
+      const ctl = new AbortController();
+      setTimeout(() => ctl.abort(), timeoutMs);
+      const headers = { "Content-Type": "application/json", "X-Presence-Bridge": bridge, ...authHeaders() };
+      if (token) headers["X-Presence-Token"] = token;
+      fetch(`/presence${path}`, {
+        method: "POST", body: payload, signal: ctl.signal, keepalive: true, headers,
+      }).catch(() => {});
+    } catch {}
+  }).catch(() => {});
 }
 function postPresencePath(path, body) {
-  const endpoint = presenceEndpoint();
-  if (!endpoint) return;
-  try {
-    const url = new URL(endpoint);
-    url.pathname = path;
-    sendPresence(url.toString(), body, 1500);
-  } catch {}
+  if (!presenceEndpoint()) return;
+  sendPresence(presenceConfig.url, path, body, 1500);
 }
 function hidePresence(scope) {
   if (scope === "song") {
@@ -346,7 +333,7 @@ function postPresence(type, track) {
     body.duration_ms = Math.max(0, Math.round((Number(track.duration_s) || 0) * 1000));
   }
   presenceLastPost = { type, key: postKey, servicesSig, startedAt, endpoint, token: presenceConfig.token };
-  sendPresence(endpoint, body, 800);
+  sendPresence(presenceConfig.url, "/now-playing", body, 800);
 }
 schedulePresenceUnhide();
 let vizMainColor = settings.accentMode === "custom" ? settings.customAccent : DEFAULT_ACCENT;
@@ -2138,29 +2125,29 @@ function renderSettings() {
   presenceUrlInput.value = presenceConfig.url;
   presenceTokenInput.value = presenceConfig.token;
   let presenceStatusSeq = 0;
-  const paintPresenceStatus = async () => {
+  const paintPresenceStatus = async (quiet = false) => {
     const seq = ++presenceStatusSeq;
     const privacyVersion = presencePrivacyVersion;
-    const endpoint = presenceEndpoint();
-    if (!endpoint) {
+    if (!presenceEndpoint()) {
       presenceStatus.textContent = "○ Bridge address does not look right. Use an http or https address.";
       presenceStatus.style.color = "";
       return;
     }
-    presenceStatus.textContent = "○ Bridge checking…";
-    presenceStatus.style.color = "";
-    const health = new URL(endpoint);
-    health.pathname = "/health";
+    if (!quiet) {
+      presenceStatus.textContent = "○ Bridge checking…";
+      presenceStatus.style.color = "";
+    }
     try {
+      await tokenReady;
       const ctl = new AbortController();
-      setTimeout(() => ctl.abort(), 1500);
-      const headers = {};
+      setTimeout(() => ctl.abort(), 2500);
+      const headers = { "X-Presence-Bridge": presenceConfig.url, ...authHeaders() };
       if (presenceConfig.token) headers["X-Presence-Token"] = presenceConfig.token;
-      const r = await fetch(health.toString(), { signal: ctl.signal, headers });
+      const r = await fetch("/presence/health", { signal: ctl.signal, headers });
       if (!r.ok) throw new Error("health");
       const data = await r.json();
       if (!data || data.ok !== true) throw new Error("health");
-      if (seq !== presenceStatusSeq) return;
+      if (seq !== presenceStatusSeq || !document.body.contains(presenceStatus)) return;
       if (privacyVersion === presencePrivacyVersion) {
         adoptPresencePrivacy(data.privacy);
         privateSelect.value = presencePrivateSession ? "on" : "off";
@@ -2171,18 +2158,9 @@ function renderSettings() {
         : "● Bridge running, but no presence targets are live yet.";
       presenceStatus.style.color = "#1db954";
     } catch {
-      try {
-        const ctl = new AbortController();
-        setTimeout(() => ctl.abort(), 1500);
-        await fetch(health.toString(), { signal: ctl.signal, mode: "no-cors" });
-        if (seq !== presenceStatusSeq) return;
-        presenceStatus.textContent = "● Bridge running.";
-        presenceStatus.style.color = "#1db954";
-      } catch {
-        if (seq !== presenceStatusSeq) return;
-        presenceStatus.textContent = "○ Bridge not running. On your laptop, run presence/scripts/install-autostart.sh once and it will start itself on every login.";
-        presenceStatus.style.color = "#fc3c44";
-      }
+      if (seq !== presenceStatusSeq || !document.body.contains(presenceStatus)) return;
+      presenceStatus.textContent = "○ Bridge not running. On your laptop, run presence/scripts/install-autostart.sh once and it will start itself on every login.";
+      presenceStatus.style.color = "#fc3c44";
     }
   };
   presenceSelect.addEventListener("change", (e) => {
@@ -2199,12 +2177,13 @@ function renderSettings() {
   });
   presenceUrlInput.addEventListener("change", (e) => {
     const oldEndpoint = presenceEndpoint();
+    const oldBridge = presenceConfig.url;
     const oldToken = presenceConfig.token;
     presenceConfig.url = normalizePresenceUrl(e.target.value) || "http://127.0.0.1:8799";
     e.target.value = presenceConfig.url;
     savePresenceConfig();
     if (presenceConfig.enabled && oldEndpoint && oldEndpoint !== presenceEndpoint()) {
-      sendPresence(oldEndpoint, {
+      sendPresence(oldBridge, "/now-playing", {
         type: "stopped", source: "desktop",
         services: { ...presenceConfig.services }, ig_audience: presenceConfig.igAudience,
       }, 800, oldToken);
@@ -2252,6 +2231,22 @@ function renderSettings() {
     toast("Presence hidden for 1 hour");
   });
   paintPresenceStatus();
+  const presenceStatusTimer = setInterval(() => {
+    if (!document.body.contains(presenceStatus)) {
+      clearInterval(presenceStatusTimer);
+      window.removeEventListener("focus", presenceFocusCheck);
+      return;
+    }
+    paintPresenceStatus(true);
+  }, 5000);
+  const presenceFocusCheck = () => {
+    if (!document.body.contains(presenceStatus)) {
+      window.removeEventListener("focus", presenceFocusCheck);
+      return;
+    }
+    paintPresenceStatus(true);
+  };
+  window.addEventListener("focus", presenceFocusCheck);
   loadSyncAccount();
   loadAiSettings();
 }

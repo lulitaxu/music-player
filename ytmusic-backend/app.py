@@ -14,6 +14,7 @@ not a licence to expose it.
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -158,6 +159,7 @@ async def _guard(request: Request, call_next):
         return JSONResponse({"detail": "rate limit exceeded"}, status_code=429)
     needs_token = request.method in ("POST", "PUT", "PATCH", "DELETE") \
         or request.url.path == "/local" \
+        or request.url.path.startswith("/presence/") \
         or (request.url.path.startswith("/sync/")
             and request.url.path != "/sync/auth/callback")
     if needs_token and not hmac.compare_digest(
@@ -254,6 +256,100 @@ def ui_config():
     so a cross-origin page cannot read the response; a rebound origin
     fails the Host check outright."""
     return {"token": _API_TOKEN}
+
+
+_PRESENCE_PATHS = {"/health", "/now-playing", "/hide", "/unhide"}
+_PRESENCE_MAX_BODY = 16384
+_PRESENCE_MAX_RESPONSE = 65536
+
+
+def _presence_target(raw_bridge: str, path: str) -> str | None:
+    if path not in _PRESENCE_PATHS:
+        return None
+    raw = (raw_bridge or "").strip()
+    if not raw or len(raw) > 300:
+        return None
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return None
+    if parts.username or parts.password:
+        return None
+    host = parts.hostname.lower()
+    if host not in ("localhost",) and not host.endswith(".local"):
+        try:
+            addr = ipaddress.ip_address(host)
+        except ValueError:
+            return None
+        if addr.is_link_local or not (addr.is_loopback or addr.is_private):
+            return None
+    netloc = f"[{host}]" if ":" in host else host
+    if port:
+        netloc = f"{netloc}:{port}"
+    return f"{parts.scheme}://{netloc}{path}"
+
+
+def _presence_proxy(request: Request, path: str, body: bytes):
+    target = _presence_target(request.headers.get("x-presence-bridge", ""), path)
+    if target is None:
+        return JSONResponse({"ok": False, "error": "bridge address not allowed"},
+                            status_code=400)
+    if len(body) > _PRESENCE_MAX_BODY:
+        return JSONResponse({"ok": False, "error": "body too large"}, status_code=413)
+    headers = {"Content-Type": "application/json"}
+    token = request.headers.get("x-presence-token", "")
+    if token:
+        headers["X-Presence-Token"] = token[:300]
+    try:
+        if request.method == "GET":
+            upstream = requests.get(target, headers=headers, timeout=1.5,
+                                    allow_redirects=False, stream=True)
+        else:
+            upstream = requests.post(target, headers=headers, data=body or b"{}",
+                                     timeout=1.5, allow_redirects=False, stream=True)
+    except requests.RequestException:
+        return JSONResponse({"ok": False, "error": "bridge not reachable"},
+                            status_code=502)
+    try:
+        chunks = []
+        size = 0
+        for chunk in upstream.iter_content(8192):
+            size += len(chunk)
+            if size > _PRESENCE_MAX_RESPONSE:
+                return JSONResponse({"ok": False, "error": "bridge response too large"},
+                                    status_code=502)
+            chunks.append(chunk)
+        payload = b"".join(chunks)
+    except requests.RequestException:
+        return JSONResponse({"ok": False, "error": "bridge not reachable"},
+                            status_code=502)
+    finally:
+        upstream.close()
+    try:
+        data = json.loads(payload or b"{}")
+    except ValueError:
+        return JSONResponse({"ok": False, "error": "bridge sent bad data"},
+                            status_code=502)
+    if not isinstance(data, dict):
+        return JSONResponse({"ok": False, "error": "bridge sent bad data"},
+                            status_code=502)
+    return JSONResponse(data, status_code=upstream.status_code)
+
+
+@app.get("/presence/health")
+def presence_health(request: Request):
+    return _presence_proxy(request, "/health", b"")
+
+
+@app.post("/presence/{path}")
+async def presence_post(request: Request, path: str):
+    from starlette.concurrency import run_in_threadpool
+
+    body = await request.body()
+    return await run_in_threadpool(_presence_proxy, request, f"/{path}", body)
 
 
 @app.get("/search")
