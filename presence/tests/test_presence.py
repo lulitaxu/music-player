@@ -1,4 +1,6 @@
+import contextlib
 import hashlib
+import io
 import http.client
 import json
 import os
@@ -643,3 +645,42 @@ class CorsTests(ServerHttpTests):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LoggingTests(unittest.TestCase):
+    run_server = ServerHttpTests.run_server
+    request = ServerHttpTests.request
+    json_headers = ServerHttpTests.json_headers
+
+    def test_event_and_adapter_result_logged(self):
+        port = self.run_server([FakeAdapter()])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status, _ = self.request(
+                port, "POST", "/now-playing",
+                {"type": "playing", "title": "Song", "artist": "Artist", "source": "desktop"},
+                self.json_headers())
+        self.assertEqual(status, 200)
+        text = out.getvalue()
+        self.assertIn("event: playing source=desktop", text)
+        self.assertIn("title='Song'", text)
+        self.assertIn("discord: ok", text)
+
+    def test_hidden_event_logs_no_title(self):
+        port = self.run_server([FakeAdapter()])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.request(port, "POST", "/hide", {"scope": "session"}, self.json_headers())
+            status, body = self.request(
+                port, "POST", "/now-playing",
+                {"type": "playing", "title": "SecretSong", "artist": "SecretArtist"},
+                self.json_headers())
+            self.request(port, "POST", "/unhide", {}, self.json_headers())
+        self.assertEqual(status, 200)
+        self.assertTrue(body["hidden"])
+        text = out.getvalue()
+        self.assertIn("hide: scope=session", text)
+        self.assertIn("hidden event suppressed", text)
+        self.assertIn("unhide: presence visible again", text)
+        self.assertNotIn("SecretSong", text)
+        self.assertNotIn("SecretArtist", text)

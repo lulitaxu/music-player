@@ -13,6 +13,7 @@ from .adapters.discord import DiscordAdapter
 from .adapters.instagram import InstagramAdapter
 from .adapters.lastfm import LastFmAdapter
 from .events import EventError, NowPlayingEvent, track_key_for
+from .log import log, log_error
 
 MAX_BODY = 16384
 DEFAULT_DISCORD_CLIENT_ID = "1581060429185032365"
@@ -241,7 +242,9 @@ def make_handler(adapters, token="", privacy=None):
 
         def _dispatch(self, path, data):
             if path == "/unhide":
-                self._reply(200, {"ok": True, "privacy": privacy.unhide()})
+                state = privacy.unhide()
+                log("unhide: presence visible again")
+                self._reply(200, {"ok": True, "privacy": state})
                 return
             if path == "/hide":
                 scope = data.get("scope", "song")
@@ -260,12 +263,14 @@ def make_handler(adapters, token="", privacy=None):
                         return
                     track_key = track_key_for(title, artist)
                 state = privacy.hide(scope, track_key, data.get("duration_s"))
+                log(f"hide: scope={scope}")
                 results = {}
                 for adapter in adapters:
                     try:
                         results[adapter.name] = adapter.hide()
                     except Exception as exc:
                         results[adapter.name] = f"error: {type(exc).__name__}"
+                    log(f"  {adapter.name}: {results[adapter.name]}")
                 self._reply(200, {"ok": True, "privacy": state, "results": results})
                 return
             try:
@@ -274,8 +279,10 @@ def make_handler(adapters, token="", privacy=None):
                 self._reply(400, {"ok": False, "error": str(exc)})
                 return
             if privacy.suppresses(event):
+                log("hidden event suppressed")
                 self._reply(200, {"ok": True, "hidden": True, "results": {}})
                 return
+            log(f"event: {event.type} source={event.source} title={event.title!r} artist={event.artist!r}")
             results = {}
             for adapter in adapters:
                 if event.services.get(adapter.name) is False:
@@ -286,11 +293,13 @@ def make_handler(adapters, token="", privacy=None):
                         results[adapter.name] = (
                             f"off in privacy settings; clear failed ({type(exc).__name__})"
                         )
+                    log(f"  {adapter.name}: {results[adapter.name]}")
                     continue
                 try:
                     results[adapter.name] = adapter.handle(event)
                 except Exception as exc:
                     results[adapter.name] = f"error: {type(exc).__name__}"
+                log(f"  {adapter.name}: {results[adapter.name]}")
             self._reply(200, {"ok": True, "results": results})
 
     return Handler
@@ -300,14 +309,14 @@ def main():
     try:
         port = int(os.environ.get("ARZXSH_PRESENCE_PORT", "8799"))
     except ValueError:
-        print("ARZXSH_PRESENCE_PORT must be a number", file=sys.stderr)
+        log_error("ARZXSH_PRESENCE_PORT must be a number")
         raise SystemExit(78) from None
     if not 0 <= port <= 65535:
-        print("ARZXSH_PRESENCE_PORT out of range", file=sys.stderr)
+        log_error("ARZXSH_PRESENCE_PORT out of range")
         raise SystemExit(78)
     token = os.environ.get("ARZXSH_PRESENCE_TOKEN", "")
     if host not in ("127.0.0.1", "localhost", "::1") and not token:
-        print("refusing non-localhost bind without ARZXSH_PRESENCE_TOKEN", file=sys.stderr)
+        log_error("refusing non-localhost bind without ARZXSH_PRESENCE_TOKEN")
         raise SystemExit(78)
     adapters = default_adapters()
     privacy = PrivacyState()
@@ -323,13 +332,13 @@ def main():
                 except Exception:
                     result = None
                 if result:
-                    print(f"  {adapter.name}: {result}", flush=True)
+                    log(f"  {adapter.name}: {result}")
 
     threading.Thread(target=flush_loop, daemon=True).start()
-    print(f"arzxsh-presence listening on http://{host}:{port}")
+    log(f"arzxsh-presence listening on http://{host}:{port}")
     for adapter in adapters:
         state = "enabled" if adapter.enabled else f"disabled ({adapter.disabled_reason})"
-        print(f"  {adapter.name}: {state}")
+        log(f"  {adapter.name}: {state}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

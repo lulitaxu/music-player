@@ -9,6 +9,7 @@ import threading
 import time
 import uuid
 
+from ..log import log
 from .base import Adapter
 
 OP_HANDSHAKE = 0
@@ -111,10 +112,13 @@ class DiscordAdapter(Adapter):
                 self._send(OP_HANDSHAKE, {"v": 1, "client_id": self.client_id})
                 self._recv()
                 self._last_connect_attempt = 0.0
+                log(f"discord: connected via {path}")
                 return True
-            except (OSError, ConnectionError, ValueError):
+            except (OSError, ConnectionError, ValueError) as exc:
+                log(f"discord: connect failed at {path} ({type(exc).__name__}: {exc})")
                 sock.close()
                 self._sock = None
+        log("discord: not reachable (is Discord desktop running?)")
         return False
 
     def handle(self, event):
@@ -131,7 +135,8 @@ class DiscordAdapter(Adapter):
                 self._send(OP_FRAME, build_set_activity(event))
                 self._recv()
                 return "ok"
-            except (OSError, ConnectionError, ValueError):
+            except (OSError, ConnectionError, ValueError) as exc:
+                log(f"discord: ipc error ({type(exc).__name__}: {exc}), reconnecting")
                 self.close()
                 if attempt == 1:
                     return "discord ipc error"
@@ -145,6 +150,7 @@ class DiscordAdapter(Adapter):
     def close(self):
         with self._lock:
             if self._sock is not None:
+                log("discord: disconnected")
                 try:
                     self._sock.close()
                 except OSError:
