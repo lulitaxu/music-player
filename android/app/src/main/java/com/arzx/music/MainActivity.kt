@@ -5831,6 +5831,20 @@ class MainActivity : Activity() {
                 showSettings()
             }
         )
+        val presenceStatus = label("○ Bridge checking…", 13f, white50)
+            .apply { setPadding(0, 0, 0, dp(6)) }
+        content.addView(presenceStatus)
+        Presence.checkBridge(this) { running ->
+            presenceStatus.text = if (running) {
+                "● Bridge running"
+            } else {
+                "○ Bridge not running. It needs to be running on your laptop " +
+                    "or another device on your network."
+            }
+            presenceStatus.setTextColor(
+                if (running) Color.parseColor("#1DB954") else Color.parseColor("#FC3C44")
+            )
+        }
         content.addView(
             settingsRow("Presence bridge address", Presence.bridgeUrl(this)) {
                 showPresenceFieldDialog(
@@ -5882,10 +5896,18 @@ class MainActivity : Activity() {
                     "Note audience",
                     listOf(
                         "Followers you follow back" to {
-                            Presence.setAudience(this, "followers"); showSettings()
+                            Presence.setAudience(this, "followers")
+                            if (isPlayingSafe()) {
+                                current?.let { Presence.post(this, "playing", it) }
+                            }
+                            showSettings()
                         },
                         "Close friends" to {
-                            Presence.setAudience(this, "close_friends"); showSettings()
+                            Presence.setAudience(this, "close_friends")
+                            if (isPlayingSafe()) {
+                                current?.let { Presence.post(this, "playing", it) }
+                            }
+                            showSettings()
                         }
                     )
                 )

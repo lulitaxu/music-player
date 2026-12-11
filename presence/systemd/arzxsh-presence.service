@@ -1,0 +1,15 @@
+[Unit]
+Description=arzxsh listening presence bridge
+After=default.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/music-player/presence
+EnvironmentFile=-%h/.config/arzxsh-presence/env
+ExecStart=/usr/bin/env python3 -m arzxsh_presence.server
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=78
+
+[Install]
+WantedBy=default.target

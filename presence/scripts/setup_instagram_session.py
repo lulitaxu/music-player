@@ -39,16 +39,22 @@ def main():
         return 1
     finally:
         password = ""
+    parent_existed = path.parent.exists()
     path.parent.mkdir(parents=True, exist_ok=True)
+    if not parent_existed:
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
     try:
-        os.chmod(path.parent, 0o700)
-    except OSError:
-        pass
-    client.dump_settings(str(path))
-    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.close(fd)
         os.chmod(path, 0o600)
-    except OSError:
-        pass
+        client.dump_settings(str(path))
+        os.chmod(path, 0o600)
+    except Exception as exc:
+        print(f"Session could not be saved: {type(exc).__name__}.", file=sys.stderr)
+        return 1
     print(f"Session saved to {path} (chmod 600).")
     print("Start the bridge in dry-run first:")
     print(f"  ARZXSH_IG_SESSION_FILE={path} python3 -m arzxsh_presence.server")

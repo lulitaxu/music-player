@@ -25,7 +25,13 @@ class InstagramAdapter(Adapter):
                  audience=None, clock=time.time):
         self.session_file = session_file or os.environ.get("ARZXSH_IG_SESSION_FILE", "")
         self.dry_run = dry_run
-        self.min_interval = max(60, int(min_interval))
+        try:
+            parsed_interval = int(min_interval)
+        except (TypeError, ValueError, OverflowError):
+            parsed_interval = DEFAULT_MIN_INTERVAL
+        if isinstance(min_interval, bool):
+            parsed_interval = DEFAULT_MIN_INTERVAL
+        self.min_interval = max(60, parsed_interval)
         raw_audience = audience or os.environ.get("ARZXSH_IG_AUDIENCE", "followers")
         self.audience = raw_audience if raw_audience in ("followers", "close_friends") else "followers"
         self.clock = clock
@@ -34,6 +40,7 @@ class InstagramAdapter(Adapter):
         self._last_posted_at = 0.0
         self._last_track_key = None
         self._pending = None
+        self._pending_retries = 0
         self._client = None
         self._last_note_id = None
         self._lock = threading.Lock()
@@ -55,10 +62,10 @@ class InstagramAdapter(Adapter):
         self._client = client
         return client
 
-    def _post(self, event, now):
+    def _post(self, event):
         note = format_note(event.title, event.artist)
         if self.dry_run:
-            self._last_posted_at = now
+            self._last_posted_at = self.clock()
             self._last_track_key = event.track_key
             return f"dry-run: would post note {note!r}"
         if not self.session_file:
@@ -84,12 +91,21 @@ class InstagramAdapter(Adapter):
             except Exception:
                 audience = 1 if audience_name == "close_friends" else 0
             created = client.create_note(note, audience=audience)
-            self._last_note_id = getattr(created, "id", None)
+            if isinstance(created, dict):
+                self._last_note_id = created.get("id")
+            else:
+                self._last_note_id = getattr(created, "id", None)
         except Exception as exc:
             if any(marker in type(exc).__name__.lower() for marker in AUTH_ERROR_MARKERS):
                 return self._disable(f"session rejected ({type(exc).__name__}); re-run setup")
-            return f"instagram error: {type(exc).__name__}"
-        self._last_posted_at = now
+            self._last_posted_at = self.clock()
+            self._pending_retries += 1
+            if self._pending_retries >= 3:
+                self._pending = None
+                return f"instagram error: {type(exc).__name__}"
+            self._pending = event
+            return f"instagram error: {type(exc).__name__}; queued for retry"
+        self._last_posted_at = self.clock()
         self._last_track_key = event.track_key
         return "ok"
 
@@ -99,16 +115,19 @@ class InstagramAdapter(Adapter):
                 return f"disabled: {self.disabled_reason}" if self.disabled_reason else "disabled"
             if event.type != "playing":
                 self._pending = None
+                self._pending_retries = 0
                 return "ignored"
             if event.track_key == self._last_track_key:
                 self._pending = None
+                self._pending_retries = 0
                 return "duplicate"
             now = self.clock()
+            self._pending_retries = 0
             if now - self._last_posted_at < self.min_interval:
                 self._pending = event
                 return "queued: latest track held until the note interval passes"
             self._pending = None
-            return self._post(event, now)
+            return self._post(event)
 
     def flush(self):
         with self._lock:
@@ -122,12 +141,13 @@ class InstagramAdapter(Adapter):
             if now - self._last_posted_at < self.min_interval:
                 return None
             self._pending = None
-            return self._post(event, now)
+            return self._post(event)
 
 
     def hide(self):
         with self._lock:
             self._pending = None
+            self._pending_retries = 0
             if self.dry_run:
                 self._last_track_key = None
                 return "dry-run: note would be deleted and updates stopped"
@@ -141,3 +161,8 @@ class InstagramAdapter(Adapter):
             self._last_note_id = None
             self._last_track_key = None
             return "note deleted"
+
+    def close(self):
+        with self._lock:
+            self._pending = None
+            self._pending_retries = 0

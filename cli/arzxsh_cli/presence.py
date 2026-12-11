@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import json
 import os
-import threading
 import time
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 DEFAULT_URL = "http://127.0.0.1:8799"
-_state = {"hide_until": 0.0, "hidden_track_key": None}
+_state = {"hide_until": 0.0, "hidden_track_key": None, "hidden_track": None}
+_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="presence")
 
 
 def endpoint_for(raw_url):
@@ -20,6 +21,12 @@ def endpoint_for(raw_url):
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return None
     if parts.username or parts.password:
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    if port is not None and not 1 <= port <= 65535:
         return None
     path = parts.path if parts.path not in ("", "/") else "/now-playing"
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, "", ""))
@@ -88,6 +95,7 @@ def _suppressed(store, track):
         if _track_key(track) == hidden:
             return True
         _state["hidden_track_key"] = None
+        _state["hidden_track"] = None
     return False
 
 
@@ -103,12 +111,15 @@ def _post_path(store, path, body):
         token = store.setting("presence_token") or ""
     except Exception:
         return
-    threading.Thread(target=_send, args=(target, token, body), daemon=True).start()
+    _executor.submit(_send, target, token, body)
 
 
 def hide_presence(store, scope, track=None):
     if scope == "song":
         _state["hidden_track_key"] = _track_key(track)
+        _state["hidden_track"] = (
+            (str(track.get("title") or ""), str(track.get("artist") or ""))
+            if track else None)
     elif scope == "hour":
         _state["hide_until"] = time.time() + 3600
     body = {"scope": scope}
@@ -119,9 +130,34 @@ def hide_presence(store, scope, track=None):
 
 
 def unhide_presence(store):
-    _state["hide_until"] = 0.0
-    _state["hidden_track_key"] = None
+    remaining = _state["hide_until"] - time.time()
+    if remaining <= 0:
+        _state["hide_until"] = 0.0
+    hidden_track = _state["hidden_track"]
     _post_path(store, "/unhide", {})
+    if remaining > 0:
+        _post_path(store, "/hide", {"scope": "hour", "duration_s": remaining})
+    if hidden_track and hidden_track[0]:
+        _post_path(store, "/hide", {
+            "scope": "song", "title": hidden_track[0], "artist": hidden_track[1]})
+
+
+def bridge_running(store):
+    try:
+        endpoint = endpoint_for(store.setting("presence_url"))
+        if not endpoint:
+            return False
+        parts = urllib.parse.urlsplit(endpoint)
+        target = urllib.parse.urlunsplit((parts.scheme, parts.netloc, "/health", "", ""))
+        request = urllib.request.Request(target, method="GET")
+        token = store.setting("presence_token") or ""
+        if token:
+            request.add_header("X-Presence-Token", str(token)[:300])
+        with urllib.request.urlopen(request, timeout=1.5) as response:
+            response.read(1024)
+            return 200 <= response.status < 300
+    except Exception:
+        return False
 
 
 def post_presence(store, event_type, track=None):
@@ -137,4 +173,4 @@ def post_presence(store, event_type, track=None):
         token = store.setting("presence_token") or ""
     except Exception:
         return
-    threading.Thread(target=_send, args=(endpoint, token, body), daemon=True).start()
+    _executor.submit(_send, endpoint, token, body)

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import threading
 import urllib.parse
 import urllib.request
 
@@ -25,6 +27,7 @@ class LastFmAdapter(Adapter):
         self.enabled = bool(self.api_key and self.api_secret and self.session_key)
         self.disabled_reason = "" if self.enabled else "Last.fm keys not set"
         self._last_track_key = None
+        self._lock = threading.Lock()
 
     def build_scrobble_params(self, event):
         params = {
@@ -48,18 +51,32 @@ class LastFmAdapter(Adapter):
             return "disabled"
         if event.type != "playing" or not event.artist:
             return "ignored"
-        if event.track_key == self._last_track_key:
-            return "duplicate"
         data = urllib.parse.urlencode(self.build_scrobble_params(event)).encode("utf-8")
+        with self._lock:
+            if event.track_key == self._last_track_key:
+                return "duplicate"
+            self._last_track_key = event.track_key
         request = urllib.request.Request(API_ROOT, data=data)
         try:
             with urllib.request.urlopen(request, timeout=10) as response:
-                response.read()
+                body = response.read(65536)
         except OSError as exc:
+            self._rollback(event)
             return f"lastfm error: {type(exc).__name__}"
-        self._last_track_key = event.track_key
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            payload = None
+        if isinstance(payload, dict) and payload.get("error"):
+            self._rollback(event)
+            code = payload.get("error")
+            return f"lastfm error: {code if isinstance(code, int) else 'rejected'}"
         return "ok"
 
+    def _rollback(self, event):
+        with self._lock:
+            if self._last_track_key == event.track_key:
+                self._last_track_key = None
 
     def hide(self):
         return "past scrobbles cannot be removed here; future plays are suppressed by the bridge"

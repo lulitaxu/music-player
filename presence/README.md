@@ -44,11 +44,39 @@ The receiver is Python standard library only, zero dependencies. Adapters are in
 
 Requires Python 3.10+.
 
+### Autostart (recommended, laptop/desktop Linux)
+
+Install once, never start it by hand again. The bridge runs as a systemd user service: it starts automatically when you log in, survives reboots, and restarts itself if it crashes. No sudo needed.
+
 ```sh
 git clone https://github.com/lulitaxu/music-player
+cd ~/music-player/presence
+./scripts/install-autostart.sh
+```
+
+That copies [`systemd/arzxsh-presence.service`](systemd/arzxsh-presence.service) to `~/.config/systemd/user/`, reloads systemd, enables and starts it, and prints its status. Running the installer again is safe; it updates the unit in place and restarts the bridge, so it also picks up bridge updates. It also creates `~/.config/arzxsh-presence/env` with owner-only permissions if that file does not exist yet.
+
+Optional settings (Instagram session file, LAN bind + token, Last.fm keys) go in `~/.config/arzxsh-presence/env`, one `KEY=value` per line (see Configuration below), then `systemctl --user restart arzxsh-presence`.
+
+```sh
+systemctl --user status arzxsh-presence    # is it running?
+systemctl --user stop arzxsh-presence      # stop for now
+systemctl --user disable --now arzxsh-presence  # turn autostart off
+journalctl --user -u arzxsh-presence -f    # logs
+```
+
+### Manual run (trying it out, or no systemd)
+
+```sh
 cd music-player/presence
 python3 -m arzxsh_presence.server
 ```
+
+This runs in the foreground and stops when you close the terminal or press Ctrl+C, so you would have to start it again every time. Fine for a quick test, not for daily use.
+
+### Android-only use
+
+The phone cannot run the bridge itself, and it cannot reach a bridge on your laptop's localhost. The bridge still needs to run somewhere on your LAN, and the laptop autostart above covers that: install autostart once, set `ARZXSH_PRESENCE_HOST=0.0.0.0` and a token in `~/.config/arzxsh-presence/env`, restart the service, and point arzxsh Android at your laptop's `.local` address. As long as the laptop is on and logged in, presence just works; you never start anything per listening session.
 
 Then POST a test event:
 
@@ -80,7 +108,7 @@ It reads your password with hidden input, uses it once to log in, never stores i
 
 ### Android on your LAN
 
-The phone cannot reach a bridge on your laptop's localhost. Run the bridge bound to your LAN with a token (`ARZXSH_PRESENCE_HOST=0.0.0.0 ARZXSH_PRESENCE_TOKEN=<long random>`), then set the bridge URL in arzxsh Android settings. Android blocks cleartext HTTP except to `*.local` hostnames and localhost, so use your laptop's mDNS name (for example `http://your-laptop.local:8799`) rather than a raw LAN IP, or put the bridge behind HTTPS. Always set a token for LAN binds; the bridge refuses a non-localhost bind without one.
+The phone cannot reach a bridge on your laptop's localhost. Run the bridge bound to your LAN with a token (`ARZXSH_PRESENCE_HOST=0.0.0.0 ARZXSH_PRESENCE_TOKEN=<long random>`, or put both lines in `~/.config/arzxsh-presence/env` when using autostart), then set the bridge URL in arzxsh Android settings. Android blocks cleartext HTTP except to `*.local` hostnames and localhost, so use your laptop's mDNS name (for example `http://your-laptop.local:8799`) rather than a raw LAN IP, or put the bridge behind HTTPS. Always set a token for LAN binds; the bridge refuses a non-localhost bind without one.
 
 ### Last.fm (optional)
 
@@ -124,7 +152,7 @@ curl -X POST http://127.0.0.1:8799/unhide -H 'Content-Type: application/json' -d
 
 ## Security notes
 
-- Binds localhost by default and refuses a non-localhost bind without a token.
+- Binds localhost by default and refuses a non-localhost bind without a token. When a token is set, every endpoint including `/health` requires it. Without a token, requests must carry a loopback `Host` header, and POSTs must use `Content-Type: application/json`; together those block drive-by web pages from posting to your local bridge.
 - Request bodies are capped at 16 KB, events are validated field by field, cover URLs must be http(s).
 - No credentials in this repo, ever. Session files and keys come from environment variables and are gitignored.
 - The Instagram session file is equivalent to your password. Keep it chmod 600, outside the repo.

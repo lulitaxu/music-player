@@ -5,6 +5,7 @@ import os
 import socket
 import struct
 import tempfile
+import threading
 import time
 import uuid
 
@@ -13,6 +14,7 @@ from .base import Adapter
 OP_HANDSHAKE = 0
 OP_FRAME = 1
 ACTIVITY_LISTENING = 2
+MAX_FRAME = 1048576
 
 
 def build_activity(event):
@@ -55,8 +57,9 @@ def _ipc_paths():
         if base in seen:
             continue
         seen.add(base)
-        for index in range(10):
-            yield os.path.join(base, f"discord-ipc-{index}")
+        for subdir in ("", "app/com.discordapp.Discord", "snap.discord"):
+            for index in range(10):
+                yield os.path.join(base, subdir, f"discord-ipc-{index}")
 
 
 class DiscordAdapter(Adapter):
@@ -68,6 +71,7 @@ class DiscordAdapter(Adapter):
         self.disabled_reason = "" if self.enabled else "DISCORD_CLIENT_ID not set; create an app named arzxsh at discord.com/developers/applications"
         self._sock = None
         self._last_connect_attempt = 0.0
+        self._lock = threading.RLock()
 
     def _send(self, opcode, payload):
         data = json.dumps(payload).encode("utf-8")
@@ -78,13 +82,18 @@ class DiscordAdapter(Adapter):
         if len(header) < 8:
             raise ConnectionError("discord ipc closed")
         opcode, length = struct.unpack("<II", header)
+        if opcode not in (OP_HANDSHAKE, OP_FRAME) or length > MAX_FRAME:
+            raise ConnectionError("discord ipc protocol error")
         body = b""
         while len(body) < length:
             chunk = self._sock.recv(length - len(body))
             if not chunk:
                 raise ConnectionError("discord ipc closed")
             body += chunk
-        return opcode, json.loads(body.decode("utf-8"))
+        payload = json.loads(body.decode("utf-8"))
+        if isinstance(payload, dict) and payload.get("evt") == "ERROR":
+            raise ConnectionError("discord ipc error frame")
+        return opcode, payload
 
     def _connect(self):
         now = time.time()
@@ -101,6 +110,7 @@ class DiscordAdapter(Adapter):
                 self._sock = sock
                 self._send(OP_HANDSHAKE, {"v": 1, "client_id": self.client_id})
                 self._recv()
+                self._last_connect_attempt = 0.0
                 return True
             except (OSError, ConnectionError, ValueError):
                 sock.close()
@@ -108,6 +118,10 @@ class DiscordAdapter(Adapter):
         return False
 
     def handle(self, event):
+        with self._lock:
+            return self._handle_locked(event)
+
+    def _handle_locked(self, event):
         if not self.enabled:
             return f"disabled: {self.disabled_reason}"
         for attempt in range(2):
@@ -129,9 +143,10 @@ class DiscordAdapter(Adapter):
         return self.handle(NowPlayingEvent(type="stopped"))
 
     def close(self):
-        if self._sock is not None:
-            try:
-                self._sock.close()
-            except OSError:
-                pass
-            self._sock = None
+        with self._lock:
+            if self._sock is not None:
+                try:
+                    self._sock.close()
+                except OSError:
+                    pass
+                self._sock = None

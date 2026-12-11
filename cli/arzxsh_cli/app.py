@@ -770,6 +770,7 @@ class ArzxshApp(App):
             Static("Listening presence", classes="setting-name"),
             Switch(value=bool(self.store.setting("presence_enabled")), id="sw-presence"),
             classes="setting-row"))
+        widgets.append(Static("○ Bridge checking…", id="presence-status", classes="dim"))
         widgets.append(Input(
             value=str(self.store.setting("presence_url") or "http://127.0.0.1:8799"),
             placeholder="Presence bridge address, e.g. http://127.0.0.1:8799",
@@ -806,6 +807,22 @@ class ArzxshApp(App):
             widgets.append(self._setting_row(label, str(d["eq"][i]), f"eq{i}"))
         widgets.append(Button("Reset EQ", id="btn-eq-reset"))
         await self._set_content(widgets)
+        self.run_worker(self._fill_presence_status(), exclusive=False)
+
+    async def _fill_presence_status(self):
+        from .presence import bridge_running
+        running = await asyncio.to_thread(bridge_running, self.store)
+        try:
+            el = self.query_one("#presence-status", Static)
+        except Exception:
+            return
+        try:
+            el.update(
+                "● Bridge running" if running else
+                "○ Bridge not running. Run presence/scripts/install-autostart.sh "
+                "once and it starts itself on every login.")
+        except Exception:
+            return
 
     def _setting_row(self, name: str, value: str, key: str) -> Horizontal:
         return Horizontal(
@@ -823,6 +840,9 @@ class ArzxshApp(App):
             self.store.set_setting("presence_audience", new_value)
             self.query_one("#set-presence-audience-value", Static).update(
                 "Close friends" if new_value == "close_friends" else "Followers")
+            if self.engine and self.engine.current and self.engine.playing:
+                from .presence import post_presence
+                post_presence(self.store, "playing", self.engine.current)
             return
         if key == "accent":
             cur = self.store.setting("accent")
@@ -1086,7 +1106,14 @@ class ArzxshApp(App):
             self.store.set_setting("lyrics_badges", event.value)
             self._refresh_queue_panel()
         elif event.switch.id == "sw-presence":
-            self.store.set_setting("presence_enabled", event.value)
+            from .presence import post_presence
+            if event.value:
+                self.store.set_setting("presence_enabled", True)
+                if self.engine and self.engine.current and self.engine.playing:
+                    post_presence(self.store, "playing", self.engine.current)
+            else:
+                post_presence(self.store, "stopped")
+                self.store.set_setting("presence_enabled", False)
         elif event.switch.id in (
                 "sw-presence-discord", "sw-presence-instagram", "sw-presence-lastfm"):
             service = event.switch.id.rsplit("-", 1)[1]

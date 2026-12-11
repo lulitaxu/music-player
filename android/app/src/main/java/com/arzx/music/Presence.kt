@@ -9,6 +9,7 @@ import java.util.concurrent.Executors
 object Presence {
     const val DEFAULT_URL = "http://127.0.0.1:8799"
     private val executor = Executors.newSingleThreadExecutor()
+    private val checkExecutor = Executors.newCachedThreadPool()
     @Volatile var privateSession: Boolean = false
         private set
 
@@ -72,7 +73,11 @@ object Presence {
         val hidden = prefs.getString("hidden_track_key", null)
         if (!hidden.isNullOrEmpty() && track != null) {
             if (trackKey(track) == hidden) return true
-            prefs.edit().remove("hidden_track_key").apply()
+            prefs.edit()
+                .remove("hidden_track_key")
+                .remove("hidden_title")
+                .remove("hidden_artist")
+                .apply()
         }
         return false
     }
@@ -80,7 +85,11 @@ object Presence {
     fun hide(context: Context, scope: String, track: Track?) {
         val prefs = context.getSharedPreferences("presence", Context.MODE_PRIVATE)
         when (scope) {
-            "song" -> prefs.edit().putString("hidden_track_key", trackKey(track)).apply()
+            "song" -> prefs.edit()
+                .putString("hidden_track_key", trackKey(track))
+                .putString("hidden_title", track?.title)
+                .putString("hidden_artist", track?.artist)
+                .apply()
             "hour" -> prefs.edit()
                 .putLong("hide_until_ms", System.currentTimeMillis() + 3600000L).apply()
             "session" -> privateSession = true
@@ -97,11 +106,26 @@ object Presence {
 
     fun unhide(context: Context) {
         privateSession = false
-        context.getSharedPreferences("presence", Context.MODE_PRIVATE).edit()
-            .remove("hide_until_ms")
-            .remove("hidden_track_key")
-            .apply()
-        if (enabled(context)) send(context, "/unhide", JSONObject())
+        val prefs = context.getSharedPreferences("presence", Context.MODE_PRIVATE)
+        val remainingMs = prefs.getLong("hide_until_ms", 0L) - System.currentTimeMillis()
+        if (remainingMs <= 0) prefs.edit().remove("hide_until_ms").apply()
+        val hiddenTitle = prefs.getString("hidden_title", null)
+        val hiddenArtist = prefs.getString("hidden_artist", null)
+        if (!enabled(context)) return
+        send(context, "/unhide", JSONObject())
+        if (remainingMs > 0) {
+            val body = JSONObject()
+            body.put("scope", "hour")
+            body.put("duration_s", remainingMs / 1000.0)
+            send(context, "/hide", body)
+        }
+        if (!hiddenTitle.isNullOrEmpty()) {
+            val body = JSONObject()
+            body.put("scope", "song")
+            body.put("title", hiddenTitle)
+            body.put("artist", hiddenArtist ?: "")
+            send(context, "/hide", body)
+        }
     }
 
     private fun endpoint(raw: String): String? {
@@ -109,6 +133,8 @@ object Presence {
             val url = URL(raw.trim().ifEmpty { DEFAULT_URL })
             if (url.protocol != "http" && url.protocol != "https") return null
             if (!url.userInfo.isNullOrEmpty()) return null
+            if (url.host.isNullOrEmpty()) return null
+            if (url.port != -1 && url.port !in 1..65535) return null
             val path = if (url.path.isNullOrEmpty() || url.path == "/") "/now-playing" else url.path
             URL(url.protocol, url.host, url.port, path).toString()
         } catch (_: Exception) {
@@ -141,6 +167,38 @@ object Presence {
                 conn.disconnect()
             } catch (_: Exception) {
             }
+        }
+    }
+
+    fun checkBridge(context: Context, onResult: (Boolean) -> Unit) {
+        val prefs = context.getSharedPreferences("presence", Context.MODE_PRIVATE)
+        val base = endpoint(prefs.getString("presence_url", DEFAULT_URL) ?: DEFAULT_URL)
+        if (base == null) {
+            onResult(false)
+            return
+        }
+        val target = try {
+            val url = URL(base)
+            URL(url.protocol, url.host, url.port, "/health").toString()
+        } catch (_: Exception) {
+            onResult(false)
+            return
+        }
+        val token = prefs.getString("presence_token", "") ?: ""
+        checkExecutor.execute {
+            val ok = try {
+                val conn = URL(target).openConnection() as HttpURLConnection
+                conn.requestMethod = "GET"
+                conn.connectTimeout = 1500
+                conn.readTimeout = 1500
+                if (token.isNotEmpty()) conn.setRequestProperty("X-Presence-Token", token)
+                val code = conn.responseCode
+                conn.disconnect()
+                code in 200..299
+            } catch (_: Exception) {
+                false
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).post { onResult(ok) }
         }
     }
 

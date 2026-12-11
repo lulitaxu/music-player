@@ -142,11 +142,24 @@ if (/AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Edg|OPR/.test(n
   document.body.classList.add("lowfx");
 }
 const PRESENCE_KEY = "arzxsh-presence";
+function normalizePresenceUrl(value) {
+  if (typeof value !== "string" || !value.trim()) return "";
+  const raw = value.trim().slice(0, 300);
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return raw;
+    u.username = "";
+    u.password = "";
+    u.search = "";
+    u.hash = "";
+    return u.toString().slice(0, 300);
+  } catch { return raw; }
+}
 const presenceConfig = (() => {
   const raw = store.get(PRESENCE_KEY, {});
   return {
     enabled: raw.enabled === true,
-    url: typeof raw.url === "string" && raw.url.trim() ? raw.url.trim().slice(0, 300) : "http://127.0.0.1:8799",
+    url: normalizePresenceUrl(raw.url) || "http://127.0.0.1:8799",
     token: typeof raw.token === "string" ? raw.token.slice(0, 300) : "",
     services: {
       discord: !raw.services || raw.services.discord !== false,
@@ -170,9 +183,58 @@ function presenceEndpoint() {
     return u.toString();
   } catch { return null; }
 }
-let presencePrivateSession = false;
-let presenceHideUntil = 0;
-let presenceHiddenTrackKey = null;
+const PRESENCE_PRIVACY_KEY = "arzxsh-presence-privacy";
+const storedPresencePrivacy = (() => {
+  const raw = store.get(PRESENCE_PRIVACY_KEY, {});
+  return raw && typeof raw === "object" ? raw : {};
+})();
+let presencePrivateSession = storedPresencePrivacy.privateSession === true;
+let presenceHideUntil = Number.isFinite(storedPresencePrivacy.hideUntil) ? storedPresencePrivacy.hideUntil : 0;
+let presenceHiddenTrackKey = typeof storedPresencePrivacy.hiddenTrackKey === "string" && storedPresencePrivacy.hiddenTrackKey
+  ? storedPresencePrivacy.hiddenTrackKey.slice(0, 600) : null;
+let presencePrivacyVersion = 0;
+let presenceLastPost = null;
+let presenceUnhideTimer = null;
+function savePresencePrivacy() {
+  try {
+    localStorage.setItem(PRESENCE_PRIVACY_KEY, JSON.stringify({
+      privateSession: presencePrivateSession,
+      hideUntil: presenceHideUntil,
+      hiddenTrackKey: presenceHiddenTrackKey,
+    }));
+  } catch {}
+}
+function schedulePresenceUnhide() {
+  clearTimeout(presenceUnhideTimer);
+  presenceUnhideTimer = null;
+  const delay = presenceHideUntil - Date.now();
+  if (delay <= 0) return;
+  presenceUnhideTimer = setTimeout(() => {
+    presenceUnhideTimer = null;
+    try {
+      if (player.current && player.playing) postPresence("playing", player.current);
+    } catch {}
+  }, Math.min(delay + 250, 2147483647));
+}
+function adoptPresencePrivacy(privacy) {
+  if (!privacy || typeof privacy !== "object") return;
+  let changed = false;
+  if (privacy.private_session === true && !presencePrivateSession) {
+    presencePrivateSession = true;
+    changed = true;
+  }
+  const until = Number(privacy.hidden_until) * 1000;
+  if (Number.isFinite(until) && until > presenceHideUntil) {
+    presenceHideUntil = until;
+    changed = true;
+  }
+  if (changed) {
+    presenceLastPost = null;
+    savePresencePrivacy();
+    schedulePresenceUnhide();
+    if (typeof paintPresencePrivate === "function") paintPresencePrivate();
+  }
+}
 function presenceTrackKey(track) {
   return track ? `${String(track.title || "").trim().toLowerCase()}|${String(track.artist || "").trim().toLowerCase()}` : null;
 }
@@ -182,64 +244,111 @@ function presenceSuppressed(track) {
   if (presenceHiddenTrackKey && track) {
     if (presenceTrackKey(track) === presenceHiddenTrackKey) return true;
     presenceHiddenTrackKey = null;
+    savePresencePrivacy();
   }
   return false;
+}
+function sendPresence(url, body, timeoutMs, token = presenceConfig.token) {
+  const payload = JSON.stringify(body);
+  const attempt = (options) => {
+    const ctl = new AbortController();
+    setTimeout(() => ctl.abort(), timeoutMs);
+    return fetch(url, { method: "POST", body: payload, signal: ctl.signal, keepalive: true, ...options });
+  };
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (token) headers["X-Presence-Token"] = token;
+    const sent = attempt({ headers });
+    if (token) {
+      sent.catch(() => {});
+    } else {
+      sent.catch(() => {
+        try {
+          attempt({ headers: { "Content-Type": "text/plain;charset=UTF-8" }, mode: "no-cors" }).catch(() => {});
+        } catch {}
+      });
+    }
+  } catch {}
 }
 function postPresencePath(path, body) {
   const endpoint = presenceEndpoint();
   if (!endpoint) return;
-  const url = new URL(endpoint);
-  url.pathname = path;
-  const headers = { "Content-Type": "application/json" };
-  if (presenceConfig.token) headers["X-Presence-Token"] = presenceConfig.token;
   try {
-    const ctl = new AbortController();
-    setTimeout(() => ctl.abort(), 1500);
-    fetch(url.toString(), { method: "POST", headers, body: JSON.stringify(body), signal: ctl.signal, keepalive: true }).catch(() => {});
+    const url = new URL(endpoint);
+    url.pathname = path;
+    sendPresence(url.toString(), body, 1500);
   } catch {}
 }
 function hidePresence(scope) {
-  if (scope === "song") presenceHiddenTrackKey = presenceTrackKey(player.current);
+  if (scope === "song") {
+    if (!player.current) return false;
+    presenceHiddenTrackKey = presenceTrackKey(player.current);
+  }
   if (scope === "hour") presenceHideUntil = Date.now() + 3600000;
   if (scope === "session") presencePrivateSession = true;
-  if (!presenceConfig.enabled) return;
+  presencePrivacyVersion += 1;
+  presenceLastPost = null;
+  savePresencePrivacy();
+  schedulePresenceUnhide();
+  if (!presenceConfig.enabled) return true;
   const body = { scope };
   if (scope === "song" && player.current) {
-    body.title = String(player.current.title || "");
-    body.artist = String(player.current.artist || "");
+    body.title = String(player.current.title || "").slice(0, 300);
+    body.artist = String(player.current.artist || "").slice(0, 300);
   }
   postPresencePath("/hide", body);
+  return true;
 }
 function unhidePresence() {
   presencePrivateSession = false;
   presenceHideUntil = 0;
   presenceHiddenTrackKey = null;
+  presencePrivacyVersion += 1;
+  presenceLastPost = null;
+  savePresencePrivacy();
+  schedulePresenceUnhide();
   if (presenceConfig.enabled) postPresencePath("/unhide", {});
+}
+function presencePosition(track) {
+  try {
+    if (!track || !player.current) return 0;
+    if (track !== player.current && track.id !== player.current.id) return 0;
+    const pos = Number(activeDeck.el.currentTime);
+    return Number.isFinite(pos) && pos > 0 ? pos : 0;
+  } catch { return 0; }
 }
 function postPresence(type, track) {
   if (!presenceConfig.enabled) return;
-  if (type === "playing" && presenceSuppressed(track)) return;
+  const suppressed = presenceSuppressed(track);
+  if (type === "playing" && suppressed) return;
   const endpoint = presenceEndpoint();
   if (!endpoint) return;
+  const startedAt = Date.now() / 1000 - presencePosition(track);
+  const postKey = track ? String(track.id || presenceTrackKey(track) || "") : "";
+  const servicesSig = `${presenceConfig.services.discord}|${presenceConfig.services.instagram}|${presenceConfig.services.lastfm}|${presenceConfig.igAudience}`;
+  if (type === "playing" && presenceLastPost && presenceLastPost.type === "playing"
+    && presenceLastPost.key === postKey && presenceLastPost.servicesSig === servicesSig
+    && presenceLastPost.endpoint === endpoint && presenceLastPost.token === presenceConfig.token
+    && Math.abs(presenceLastPost.startedAt - startedAt) < 2.5) return;
   const body = { type, source: "desktop", services: { ...presenceConfig.services }, ig_audience: presenceConfig.igAudience };
-  if (track) {
+  if (track && !suppressed) {
     body.title = String(track.title || "").slice(0, 300);
     body.artist = String(track.artist || "").slice(0, 300);
     body.album = String(track.album || "").slice(0, 300);
-    if (typeof track.artwork === "string" && /^https?:\/\//.test(track.artwork)) {
-      body.cover_url = track.artwork.slice(0, 1000);
+    if (typeof track.artwork === "string" && /^https?:\/\//.test(track.artwork)
+      && !/[\s\u0000-\u001f\u007f]/.test(track.artwork)) {
+      try {
+        const cover = new URL(track.artwork);
+        if (!cover.username && !cover.password) body.cover_url = track.artwork.slice(0, 1000);
+      } catch {}
     }
-    body.started_at = Date.now() / 1000;
+    body.started_at = startedAt;
     body.duration_ms = Math.max(0, Math.round((Number(track.duration_s) || 0) * 1000));
   }
-  const headers = { "Content-Type": "application/json" };
-  if (presenceConfig.token) headers["X-Presence-Token"] = presenceConfig.token;
-  try {
-    const ctl = new AbortController();
-    setTimeout(() => ctl.abort(), 800);
-    fetch(endpoint, { method: "POST", headers, body: JSON.stringify(body), signal: ctl.signal, keepalive: true }).catch(() => {});
-  } catch {}
+  presenceLastPost = { type, key: postKey, servicesSig, startedAt, endpoint, token: presenceConfig.token };
+  sendPresence(endpoint, body, 800);
 }
+schedulePresenceUnhide();
 let vizMainColor = settings.accentMode === "custom" ? settings.customAccent : DEFAULT_ACCENT;
 let vizNpColor = vizMainColor;
 const motionReduced = () => settings.motion === "reduced";
@@ -2024,26 +2133,56 @@ function renderSettings() {
   const presenceUrlInput = $("#settingPresenceUrl");
   const presenceTokenInput = $("#settingPresenceToken");
   const presenceStatus = $("#presenceStatus");
+  const privateSelect = $("#settingPresencePrivate");
   presenceSelect.value = presenceConfig.enabled ? "on" : "off";
   presenceUrlInput.value = presenceConfig.url;
   presenceTokenInput.value = presenceConfig.token;
+  let presenceStatusSeq = 0;
   const paintPresenceStatus = async () => {
-    if (!presenceConfig.enabled) { presenceStatus.textContent = ""; return; }
+    const seq = ++presenceStatusSeq;
+    const privacyVersion = presencePrivacyVersion;
     const endpoint = presenceEndpoint();
-    if (!endpoint) { presenceStatus.textContent = "That bridge address does not look right. Use an http or https address."; return; }
+    if (!endpoint) {
+      presenceStatus.textContent = "○ Bridge address does not look right. Use an http or https address.";
+      presenceStatus.style.color = "";
+      return;
+    }
+    presenceStatus.textContent = "○ Bridge checking…";
+    presenceStatus.style.color = "";
+    const health = new URL(endpoint);
+    health.pathname = "/health";
     try {
-      const health = new URL(endpoint);
-      health.pathname = "/health";
       const ctl = new AbortController();
       setTimeout(() => ctl.abort(), 1500);
-      const r = await fetch(health.toString(), { signal: ctl.signal });
+      const headers = {};
+      if (presenceConfig.token) headers["X-Presence-Token"] = presenceConfig.token;
+      const r = await fetch(health.toString(), { signal: ctl.signal, headers });
+      if (!r.ok) throw new Error("health");
       const data = await r.json();
+      if (!data || data.ok !== true) throw new Error("health");
+      if (seq !== presenceStatusSeq) return;
+      if (privacyVersion === presencePrivacyVersion) {
+        adoptPresencePrivacy(data.privacy);
+        privateSelect.value = presencePrivateSession ? "on" : "off";
+      }
       const live = Object.entries(data.adapters || {}).filter(([, on]) => on).map(([name]) => name);
       presenceStatus.textContent = live.length
-        ? `Bridge reachable. Live: ${live.join(", ")}.`
-        : "Bridge reachable, but no presence targets are live yet.";
+        ? `● Bridge running. Live: ${live.join(", ")}.`
+        : "● Bridge running, but no presence targets are live yet.";
+      presenceStatus.style.color = "#1db954";
     } catch {
-      presenceStatus.textContent = "Bridge not reachable yet. Start it, then reopen Settings.";
+      try {
+        const ctl = new AbortController();
+        setTimeout(() => ctl.abort(), 1500);
+        await fetch(health.toString(), { signal: ctl.signal, mode: "no-cors" });
+        if (seq !== presenceStatusSeq) return;
+        presenceStatus.textContent = "● Bridge running.";
+        presenceStatus.style.color = "#1db954";
+      } catch {
+        if (seq !== presenceStatusSeq) return;
+        presenceStatus.textContent = "○ Bridge not running. On your laptop, run presence/scripts/install-autostart.sh once and it will start itself on every login.";
+        presenceStatus.style.color = "#fc3c44";
+      }
     }
   };
   presenceSelect.addEventListener("change", (e) => {
@@ -2059,14 +2198,24 @@ function renderSettings() {
     paintPresenceStatus();
   });
   presenceUrlInput.addEventListener("change", (e) => {
-    presenceConfig.url = e.target.value.trim().slice(0, 300) || "http://127.0.0.1:8799";
+    const oldEndpoint = presenceEndpoint();
+    const oldToken = presenceConfig.token;
+    presenceConfig.url = normalizePresenceUrl(e.target.value) || "http://127.0.0.1:8799";
     e.target.value = presenceConfig.url;
     savePresenceConfig();
+    if (presenceConfig.enabled && oldEndpoint && oldEndpoint !== presenceEndpoint()) {
+      sendPresence(oldEndpoint, {
+        type: "stopped", source: "desktop",
+        services: { ...presenceConfig.services }, ig_audience: presenceConfig.igAudience,
+      }, 800, oldToken);
+    }
+    if (player.current && player.playing) postPresence("playing", player.current);
     paintPresenceStatus();
   });
   presenceTokenInput.addEventListener("change", (e) => {
     presenceConfig.token = e.target.value.slice(0, 300);
     savePresenceConfig();
+    if (player.current && player.playing) postPresence("playing", player.current);
     paintPresenceStatus();
   });
   const serviceSelects = [
@@ -2089,7 +2238,6 @@ function renderSettings() {
     presenceConfig.igAudience = e.target.value;
     savePresenceConfig();
   });
-  const privateSelect = $("#settingPresencePrivate");
   privateSelect.value = presencePrivateSession ? "on" : "off";
   privateSelect.addEventListener("change", (e) => {
     if (e.target.value === "on") hidePresence("session");
@@ -2379,7 +2527,11 @@ decks.forEach((deck) => {
     }
   });
   deck.el.addEventListener("seeking", () => { if (deck === activeDeck) wakeMotionLoop(250); });
-  deck.el.addEventListener("seeked", () => { if (deck === activeDeck) wakeMotionLoop(250); });
+  deck.el.addEventListener("seeked", () => {
+    if (deck !== activeDeck) return;
+    wakeMotionLoop(250);
+    if (player.current && player.playing) postPresence("playing", player.current);
+  });
   deck.el.addEventListener("timeupdate", () => {
     if (deck !== activeDeck) return;
     const el = deck.el;
@@ -2646,11 +2798,12 @@ function paintPresencePrivate() {
     btn.textContent = presencePrivateSession ? "Private session on" : "Private session";
   }
 }
-$("#npHideSong").onclick = () => {
-  hidePresence("song");
-  toast("This song is hidden from presence");
+const npHideSongBtn = $("#npHideSong");
+if (npHideSongBtn) npHideSongBtn.onclick = () => {
+  if (hidePresence("song")) toast("This song is hidden from presence");
 };
-$("#npPrivate").onclick = () => {
+const npPrivateBtn = $("#npPrivate");
+if (npPrivateBtn) npPrivateBtn.onclick = () => {
   if (presencePrivateSession) {
     unhidePresence();
     toast("Private session off");
@@ -2661,6 +2814,7 @@ $("#npPrivate").onclick = () => {
   }
   paintPresencePrivate();
 };
+paintPresencePrivate();
 $("#playBtn").onclick = togglePlay;
 $("#npPlay").onclick = togglePlay;
 $("#nextBtn").onclick = () => { const n = nextIndex(false); if (n >= 0) startAt(n, false); };

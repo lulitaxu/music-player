@@ -91,3 +91,71 @@ class PrivacyTests(unittest.TestCase):
     def test_private_session_suppresses(self):
         self.assertTrue(presence._suppressed(
             self.store(presence_private=True), {"title": "S", "artist": "A"}))
+
+
+class BridgeStatusTests(unittest.TestCase):
+    def test_unreachable_bridge_reports_not_running(self):
+        store = FakeStore({
+            "presence_url": "http://127.0.0.1:9",
+            "presence_token": "",
+        })
+        self.assertFalse(presence.bridge_running(store))
+
+    def test_bad_url_reports_not_running(self):
+        store = FakeStore({"presence_url": "javascript:alert(1)"})
+        self.assertFalse(presence.bridge_running(store))
+
+    def test_bad_port_rejected(self):
+        self.assertIsNone(endpoint_for("http://127.0.0.1:99999"))
+        self.assertIsNone(endpoint_for("http://127.0.0.1:0"))
+
+
+class OrderingTests(unittest.TestCase):
+    def store(self):
+        return FakeStore({
+            "presence_enabled": True,
+            "presence_url": "http://127.0.0.1:8799",
+            "presence_token": "",
+            "presence_private": False,
+        })
+
+    def capture(self):
+        sent = []
+        original = presence._send
+        presence._send = lambda endpoint, token, body: sent.append((endpoint, body))
+        self.addCleanup(setattr, presence, "_send", original)
+        self.addCleanup(
+            presence._state.update,
+            {"hide_until": 0.0, "hidden_track_key": None, "hidden_track": None})
+        return sent
+
+    def flush(self):
+        presence._executor.submit(lambda: None).result(timeout=5)
+
+    def test_hide_arrives_after_earlier_playing(self):
+        sent = self.capture()
+        store = self.store()
+        post_presence(store, "playing", {"title": "Secret", "artist": "A"})
+        presence.hide_presence(store, "song", {"title": "Secret", "artist": "A"})
+        self.flush()
+        self.assertEqual(
+            [endpoint.rsplit("/", 1)[1] for endpoint, _ in sent],
+            ["now-playing", "hide"])
+
+    def test_unhide_keeps_hour_and_song_hides(self):
+        import time
+        sent = self.capture()
+        store = self.store()
+        presence._state["hide_until"] = time.time() + 1800
+        presence._state["hidden_track_key"] = "secret|a"
+        presence._state["hidden_track"] = ("Secret", "A")
+        presence.unhide_presence(store)
+        self.flush()
+        self.assertEqual(
+            [endpoint.rsplit("/", 1)[1] for endpoint, _ in sent],
+            ["unhide", "hide", "hide"])
+        self.assertEqual(sent[1][1]["scope"], "hour")
+        self.assertTrue(0 < sent[1][1]["duration_s"] <= 1800)
+        self.assertEqual(sent[2][1]["scope"], "song")
+        self.assertTrue(presence._suppressed(
+            store, {"title": "Secret", "artist": "A"}))
