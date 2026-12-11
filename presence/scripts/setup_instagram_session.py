@@ -6,6 +6,45 @@ import sys
 from pathlib import Path
 
 
+def _is_two_factor(exc):
+    try:
+        from instagrapi.exceptions import TwoFactorRequired
+
+        if isinstance(exc, TwoFactorRequired):
+            return True
+    except Exception:
+        pass
+    return type(exc).__name__ == "TwoFactorRequired"
+
+
+def _is_challenge(exc):
+    name = type(exc).__name__.lower()
+    return "challenge" in name or "checkpoint" in name
+
+
+def login_with_2fa(client, username, password, prompt=input):
+    try:
+        client.login(username, password)
+        return None
+    except Exception as exc:
+        if _is_challenge(exc):
+            return "challenge"
+        if not _is_two_factor(exc):
+            raise
+    code = prompt("Two-factor code from your authenticator app or SMS: ").strip()
+    if not code:
+        return "no-code"
+    try:
+        client.login(username, password, verification_code=code)
+    except Exception as exc:
+        if _is_challenge(exc):
+            return "challenge"
+        raise
+    finally:
+        code = ""
+    return None
+
+
 def main():
     print("arzxsh-presence Instagram session setup")
     print("Run this on your own machine only. Your password is read with")
@@ -33,12 +72,21 @@ def main():
         return 1
     client = Client()
     try:
-        client.login(username, password)
+        result = login_with_2fa(client, username, password)
     except Exception as exc:
         print(f"Login failed: {type(exc).__name__}. Nothing was saved.", file=sys.stderr)
         return 1
     finally:
         password = ""
+    if result == "challenge":
+        print("Instagram wants a security check on this login.", file=sys.stderr)
+        print("Open the Instagram app, approve the login or finish the", file=sys.stderr)
+        print("checkpoint there, then run this script again.", file=sys.stderr)
+        print("Nothing was saved.", file=sys.stderr)
+        return 1
+    if result == "no-code":
+        print("Two-factor code is required. Nothing was saved.", file=sys.stderr)
+        return 1
     parent_existed = path.parent.exists()
     path.parent.mkdir(parents=True, exist_ok=True)
     if not parent_existed:
