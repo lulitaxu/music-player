@@ -20,6 +20,7 @@ import random
 import shutil
 
 from .paths import runtime_dir
+from .presence import post_presence
 from .store import EQ_FREQS
 
 
@@ -223,6 +224,7 @@ class Engine:
         self._ticker = asyncio.create_task(self._tick_loop())
 
     async def shutdown(self):
+        post_presence(self.store, "stopped")
         self._closing = True
         if self._ticker:
             self._ticker.cancel()
@@ -359,6 +361,7 @@ class Engine:
             await self._set_deck_volume(self.idle, 0)
         self.playing = True
         self.store.note_played(track)
+        post_presence(self.store, "playing", track)
         self.on_track_changed(track)
 
     async def _fade(self, master: float, from_deck: MpvDeck, to_deck: MpvDeck,
@@ -399,6 +402,7 @@ class Engine:
             self._radio_busy = False
         if auto:
             self.playing = False
+            post_presence(self.store, "stopped")
 
     async def prev(self):
         self._error_streak = 0  # manual: fresh error budget
@@ -414,6 +418,7 @@ class Engine:
         paused = await self.active.get("pause")
         await self.active.set("pause", not bool(paused))
         self.playing = not bool(paused)
+        post_presence(self.store, "playing" if self.playing else "paused", self.current)
 
     async def seek(self, seconds: float):
         try:

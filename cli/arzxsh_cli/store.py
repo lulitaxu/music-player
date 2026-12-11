@@ -27,7 +27,11 @@ DEFAULTS = {
     # the two list-badge toggles. Badges default ON — the
     # behavior the TUI shipped with.
     "settings": {"accent": "green", "download_badges": True, "lyrics_badges": True,
-                 "sort_local": "recent", "sort_liked": "recent", "sort_playlist": "playlist"},
+                 "sort_local": "recent", "sort_liked": "recent", "sort_playlist": "playlist",
+                 "presence_enabled": False, "presence_url": "http://127.0.0.1:8799",
+                 "presence_token": "", "presence_discord": True,
+                 "presence_instagram": True, "presence_lastfm": True,
+                 "presence_audience": "followers", "presence_private": False},
 }
 
 

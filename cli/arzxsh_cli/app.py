@@ -765,6 +765,41 @@ class ArzxshApp(App):
             Static("Lyrics badges in lists", classes="setting-name"),
             Switch(value=bool(self.store.setting("lyrics_badges")), id="sw-badge-lyrics"),
             classes="setting-row"))
+        widgets.append(Static("Listening presence", classes="section"))
+        widgets.append(Horizontal(
+            Static("Listening presence", classes="setting-name"),
+            Switch(value=bool(self.store.setting("presence_enabled")), id="sw-presence"),
+            classes="setting-row"))
+        widgets.append(Input(
+            value=str(self.store.setting("presence_url") or "http://127.0.0.1:8799"),
+            placeholder="Presence bridge address, e.g. http://127.0.0.1:8799",
+            id="presence-url"))
+        widgets.append(Input(
+            value=str(self.store.setting("presence_token") or ""),
+            placeholder="Presence bridge token (only for network bridges)",
+            password=True, id="presence-token"))
+        for service, service_label in (
+            ("discord", "Show on Discord"),
+            ("instagram", "Show as Instagram Note"),
+            ("lastfm", "Scrobble to Last.fm"),
+        ):
+            widgets.append(Horizontal(
+                Static(service_label, classes="setting-name"),
+                Switch(
+                    value=bool(self.store.setting(f"presence_{service}")),
+                    id=f"sw-presence-{service}"),
+                classes="setting-row"))
+        audience = self.store.setting("presence_audience")
+        widgets.append(self._setting_row(
+            "Note audience",
+            "Close friends" if audience == "close_friends" else "Followers",
+            "presence-audience"))
+        widgets.append(Horizontal(
+            Static("Private session", classes="setting-name"),
+            Switch(value=bool(self.store.setting("presence_private")), id="sw-presence-private"),
+            classes="setting-row"))
+        widgets.append(Button("Hide this song", id="btn-presence-hide-song"))
+        widgets.append(Button("Hide for 1 hour", id="btn-presence-hide-hour"))
         widgets.append(Static("Equalizer (dB)", classes="section"))
         for i, freq in enumerate(EQ_FREQS):
             label = f"{freq} Hz" if freq < 1000 else f"{freq // 1000} kHz"
@@ -782,6 +817,13 @@ class ArzxshApp(App):
 
     async def _adjust_setting(self, key: str, delta: int):
         d = self.store.data
+        if key == "presence-audience":
+            current = self.store.setting("presence_audience")
+            new_value = "followers" if current == "close_friends" else "close_friends"
+            self.store.set_setting("presence_audience", new_value)
+            self.query_one("#set-presence-audience-value", Static).update(
+                "Close friends" if new_value == "close_friends" else "Followers")
+            return
         if key == "accent":
             cur = self.store.setting("accent")
             i = ACCENT_ORDER.index(cur) if cur in ACCENT_ORDER else 0
@@ -1016,6 +1058,16 @@ class ArzxshApp(App):
             else:
                 self.store.save()
             await self.show_settings()
+        elif bid == "btn-presence-hide-song":
+            from .presence import hide_presence
+            hide_presence(
+                self.store, "song", self.engine.current if self.engine else None)
+            self.notify("This song is hidden from presence")
+        elif bid == "btn-presence-hide-hour":
+            from .presence import hide_presence
+            hide_presence(
+                self.store, "hour", self.engine.current if self.engine else None)
+            self.notify("Presence hidden for 1 hour")
         elif bid.startswith("set-") and (bid.endswith("-plus") or bid.endswith("-minus")):
             key = bid[4:].rsplit("-", 1)[0]
             await self._adjust_setting(key, 1 if bid.endswith("-plus") else -1)
@@ -1033,12 +1085,39 @@ class ArzxshApp(App):
         elif event.switch.id == "sw-badge-lyrics":
             self.store.set_setting("lyrics_badges", event.value)
             self._refresh_queue_panel()
+        elif event.switch.id == "sw-presence":
+            self.store.set_setting("presence_enabled", event.value)
+        elif event.switch.id in (
+                "sw-presence-discord", "sw-presence-instagram", "sw-presence-lastfm"):
+            service = event.switch.id.rsplit("-", 1)[1]
+            self.store.set_setting(f"presence_{service}", event.value)
+            if self.engine and self.engine.current and self.engine.playing:
+                from .presence import post_presence
+                post_presence(self.store, "playing", self.engine.current)
+        elif event.switch.id == "sw-presence-private":
+            self.store.set_setting("presence_private", event.value)
+            from .presence import hide_presence, post_presence, unhide_presence
+            if event.value:
+                hide_presence(
+                    self.store, "session",
+                    self.engine.current if self.engine else None)
+            else:
+                unhide_presence(self.store)
+                if self.engine and self.engine.current and self.engine.playing:
+                    post_presence(self.store, "playing", self.engine.current)
 
     async def on_input_submitted(self, event: Input.Submitted):
         if event.input.id == "search-input":
             await self._run_search(event.value)
         elif event.input.id == "pl-import":
             await self._import_playlist(event.value)
+        elif event.input.id == "presence-url":
+            self.store.set_setting(
+                "presence_url", event.value.strip()[:300] or "http://127.0.0.1:8799")
+            self.notify("Presence bridge address saved")
+        elif event.input.id == "presence-token":
+            self.store.set_setting("presence_token", event.value[:300])
+            self.notify("Presence bridge token saved")
         elif event.input.id == "pl-name":
             await self.on_button_pressed(Button.Pressed(self.query_one("#btn-pl-save", Button)))
 

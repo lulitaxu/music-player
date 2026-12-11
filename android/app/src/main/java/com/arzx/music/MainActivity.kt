@@ -3895,6 +3895,50 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showPresenceFieldDialog(
+        title: String,
+        initial: String,
+        secret: Boolean,
+        onSave: (String) -> Unit
+    ) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(14), dp(24), dp(4))
+        }
+        val input = EditText(this).apply {
+            setText(initial)
+            hint = if (secret) "Paste the bridge token" else "http://your-laptop.local:8799"
+            setTextColor(Color.WHITE)
+            setHintTextColor(white50)
+            typeface = regularTf
+            setTextSize(15.5f)
+            background = solidBg(10f, surface2)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            inputType = InputType.TYPE_CLASS_TEXT or
+                if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_URI
+            filters = arrayOf(InputFilter.LengthFilter(300))
+            isSingleLine = true
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+        box.addView(input)
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(box)
+            .setPositiveButton("Save", null)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog.setOnDismissListener { input.setText("") }
+        dialog.show()
+        glassifyDialog(dialog)
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            onSave(input.text?.toString()?.trim().orEmpty())
+            dialog.dismiss()
+            Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show()
+            showSettings()
+        }
+    }
+
     private fun geminiErrorCopy(result: GeminiResult<*>): String = when (result) {
         is GeminiResult.RateLimited ->
             "Gemini is rate limiting your key right now. Wait a minute and try again."
@@ -5761,6 +5805,111 @@ class MainActivity : Activity() {
                     "Smart Shuffle takes over while it is on.",
                 12.5f, white50
             ).apply { setPadding(dp(38), 0, 0, dp(10)) }
+        )
+
+        content.addView(settingsGroupHeader("Listening presence"))
+        content.addView(
+            label(
+                "Send the current song to your own presence bridge on your network, " +
+                    "so it can show what you are listening to. Off by default. " +
+                    "Use your laptop's .local address with a token set on the bridge.",
+                13f, white50
+            ).apply { setPadding(0, 0, 0, dp(6)) }
+        )
+        content.addView(
+            settingsRow(
+                "Listening presence",
+                if (Presence.enabled(this)) "On" else "Off"
+            ) {
+                if (Presence.enabled(this)) {
+                    Presence.post(this, "stopped", null)
+                    Presence.setEnabled(this, false)
+                } else {
+                    Presence.setEnabled(this, true)
+                    if (isPlayingSafe()) current?.let { Presence.post(this, "playing", it) }
+                }
+                showSettings()
+            }
+        )
+        content.addView(
+            settingsRow("Presence bridge address", Presence.bridgeUrl(this)) {
+                showPresenceFieldDialog(
+                    "Presence bridge address",
+                    Presence.bridgeUrl(this),
+                    false
+                ) { value -> Presence.setBridgeUrl(this, value) }
+            }
+        )
+        content.addView(
+            settingsRow(
+                "Presence bridge token",
+                if (Presence.hasToken(this)) "Saved on this device" else "Not set"
+            ) {
+                showPresenceFieldDialog(
+                    "Presence bridge token",
+                    "",
+                    true
+                ) { value -> Presence.setToken(this, value) }
+            }
+        )
+
+        for ((service, serviceLabel) in listOf(
+            "discord" to "Show on Discord",
+            "instagram" to "Show as Instagram Note",
+            "lastfm" to "Scrobble to Last.fm"
+        )) {
+            content.addView(
+                settingsRow(
+                    serviceLabel,
+                    if (Presence.serviceOn(this, service)) "On" else "Off"
+                ) {
+                    Presence.setServiceOn(this, service, !Presence.serviceOn(this, service))
+                    if (isPlayingSafe()) current?.let { Presence.post(this, "playing", it) }
+                    showSettings()
+                }
+            )
+        }
+        content.addView(
+            settingsRow(
+                "Note audience",
+                if (Presence.audience(this) == "close_friends") {
+                    "Close friends"
+                } else {
+                    "Followers you follow back"
+                }
+            ) {
+                showMenu(
+                    "Note audience",
+                    listOf(
+                        "Followers you follow back" to {
+                            Presence.setAudience(this, "followers"); showSettings()
+                        },
+                        "Close friends" to {
+                            Presence.setAudience(this, "close_friends"); showSettings()
+                        }
+                    )
+                )
+            }
+        )
+        content.addView(
+            settingsRow(
+                "Private session",
+                if (Presence.privateSession) "On · nothing is shared" else "Off"
+            ) {
+                if (Presence.privateSession) {
+                    Presence.unhide(this)
+                    if (isPlayingSafe()) current?.let { Presence.post(this, "playing", it) }
+                } else {
+                    Presence.hide(this, "session", current)
+                }
+                showSettings()
+            }
+        )
+        content.addView(
+            settingsRow("Hide for 1 hour", "Clears what is showing and shares nothing for an hour") {
+                Presence.hide(this, "hour", current)
+                Toast.makeText(this, "Presence hidden for 1 hour", Toast.LENGTH_SHORT).show()
+            }
         )
 
         content.addView(settingsGroupHeader("About"))
@@ -7805,6 +7954,51 @@ class MainActivity : Activity() {
         bottomRow.addView(shareBtn, LinearLayout.LayoutParams(0, dp(40), 1f))
         bottomRow.addView(queueBtn, LinearLayout.LayoutParams(0, dp(40), 1f))
         controlZone.addView(bottomRow)
+        val privacyRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(6), dp(10), 0)
+        }
+        val hideSongBtn = label("Hide this song", 13.5f, white75, mediumTf).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(9), dp(14), dp(9))
+            isClickable = true
+            setOnClickListener {
+                Presence.hide(this@MainActivity, "song", current)
+                Toast.makeText(
+                    this@MainActivity, "This song is hidden from presence", Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        val privateBtn = label(
+            if (Presence.privateSession) "Private session on" else "Private session",
+            13.5f, white75, mediumTf
+        ).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(9), dp(14), dp(9))
+            isClickable = true
+            setOnClickListener {
+                if (Presence.privateSession) {
+                    Presence.unhide(this@MainActivity)
+                    text = "Private session"
+                    if (isPlayingSafe()) current?.let { Presence.post(this@MainActivity, "playing", it) }
+                    Toast.makeText(
+                        this@MainActivity, "Private session off", Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    Presence.hide(this@MainActivity, "session", current)
+                    text = "Private session on"
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Private session on. Nothing is shared.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+        privacyRow.addView(hideSongBtn)
+        privacyRow.addView(privateBtn)
+        controlZone.addView(privacyRow)
         inner.addView(controlZone)
 
         // 0.6.9: the shared press treatment on the whole transport
@@ -8180,6 +8374,7 @@ class MainActivity : Activity() {
             setQueue(listOf(track), 0)
         }
         current = track
+        Presence.post(this, "playing", track)
         saveRecent(track)
         // Stats: every play() is a play event (replays included);
         // bank any accumulated listening time first.
@@ -10128,6 +10323,7 @@ class MainActivity : Activity() {
         }
         if (active.isPlaying) {
             active.pause()
+            Presence.post(this, "paused", current)
             // 0.6.14: a pause is a leave-point — bank the
             // reached position for Home's resume rings.
             current?.let {
@@ -10159,6 +10355,7 @@ class MainActivity : Activity() {
                 PlaybackService.start(this)
             }
             active.play()
+            Presence.post(this, "playing", current)
         }
         // Scale pop on the glyph swap (spec §13.4), transform-only.
         // 0.6.9: the fixed 70/140ms two-step tween is the primary
@@ -10184,6 +10381,7 @@ class MainActivity : Activity() {
      * together, never one without the other.
      */
     private fun stopPlayback() {
+        Presence.post(this, "stopped", null)
         if (outPlayer != null || fadeStyle != null) finishCrossfadeNow()
         // The conclusive stop ends the timed sleep timer too
         // (0.6.8): no deadline, no fade, volume whole — nothing
