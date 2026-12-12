@@ -38,7 +38,7 @@ The receiver is Python standard library only, zero dependencies. Adapters are in
 }
 ```
 
-`type` is `playing`, `paused`, or `stopped`. Pause/stop clears the Discord activity. `source` is `android`, `desktop`, `cli`, or `unknown`.
+`type` is `playing`, `paused`, or `stopped`. Pause/stop clears the Discord activity and deletes the Instagram Note. `source` is `android`, `desktop`, `cli`, or `unknown`.
 
 ## Setup
 
@@ -114,7 +114,7 @@ The sessionid is a full login credential, same as your password. Paste it only i
 
 3. Run with `ARZXSH_IG_SESSION_FILE=/path/to/ig-session.json`. Dry-run stays ON until you explicitly set `ARZXSH_IG_DRY_RUN=0`. In dry-run the adapter logs what it would post and touches nothing.
 4. Music Notes are on by default (`ARZXSH_IG_MUSIC_NOTES=0` forces text Notes). The bridge searches Instagram's catalog for `title artist`, requires a strong title and artist match (case, punctuation, accents, feat. credits and official-video suffixes normalized; weak matches rejected so the wrong song never posts), and caches results per track in `ig-music-cache.json` next to your session file (chmod 600, no credentials in it) so repeat plays skip the search. No match or any music error falls back to the text Note in the same update.
-5. Safety rails, always on: minimum 180 seconds between Notes (configurable via `ARZXSH_IG_MIN_INTERVAL`, floor 60), only on track change, same track never re-posted, 60 character truncation. Fast skipping queues only the latest track; stale tracks are dropped and the queued one posts when the interval passes. Pause/stop clears the queue. If instagrapi is missing or the session file is missing, unloadable, or rejected, the adapter disables itself cleanly and the bridge keeps running; `GET /health` reports the reason. Notes expire on their own after 24 hours; pause/stop does not delete the Note, it just stops updating it.
+5. Safety rails, always on: minimum 180 seconds between Notes (configurable via `ARZXSH_IG_MIN_INTERVAL`, floor 60), only on track change, same track never re-posted, 60 character truncation. Fast skipping queues only the latest track; stale tracks are dropped and the queued one posts when the interval passes. Pause/stop clears the queue and deletes the Note immediately, like Discord clears; deletes are never blocked by the interval, and a failed delete retries in the background. Resuming the same track re-posts right away, at most one such restore per interval so rapid pause/play toggling cannot spam Notes. Closing the desktop app sends `stopped`; shutting the bridge down (including systemd stop) deletes the Note, and the posted Note id is kept in `ig-note-state.json` next to your session file (chmod 600) so a leftover Note from a crashed bridge is deleted on the next start. If instagrapi is missing or the session file is missing, unloadable, or rejected, the adapter disables itself cleanly and the bridge keeps running; `GET /health` reports the reason. Notes also expire on their own after 24 hours.
 
 ### Android on your LAN
 

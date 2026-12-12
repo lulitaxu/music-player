@@ -335,6 +335,9 @@ function postPresence(type, track) {
   presenceLastPost = { type, key: postKey, servicesSig, startedAt, endpoint, token: presenceConfig.token };
   sendPresence(presenceConfig.url, "/now-playing", body, 800);
 }
+window.addEventListener("pagehide", () => {
+  try { postPresence("stopped", null); } catch {}
+});
 schedulePresenceUnhide();
 let vizMainColor = settings.accentMode === "custom" ? settings.customAccent : DEFAULT_ACCENT;
 let vizNpColor = vizMainColor;

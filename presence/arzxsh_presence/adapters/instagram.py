@@ -125,7 +125,8 @@ class InstagramAdapter(Adapter):
     name = "instagram"
 
     def __init__(self, session_file=None, dry_run=True, min_interval=DEFAULT_MIN_INTERVAL,
-                 audience=None, clock=time.time, music_notes=None, cache_file=None):
+                 audience=None, clock=time.time, music_notes=None, cache_file=None,
+                 state_file=None):
         self.session_file = session_file or os.environ.get("ARZXSH_IG_SESSION_FILE", "")
         self.dry_run = dry_run
         try:
@@ -158,7 +159,53 @@ class InstagramAdapter(Adapter):
         self._client_session_mtime = None
         self._disabled_session_mtime = None
         self._last_note_id = None
+        self._note_wanted = False
+        self._resume_bypass_key = None
+        self._last_bypass_at = 0.0
+        self._delete_pending = False
+        self._delete_retry_at = 0.0
+        if state_file is None:
+            state_file = os.environ.get("ARZXSH_IG_NOTE_STATE", "")
+            if not state_file and self.session_file:
+                state_file = os.path.join(
+                    os.path.dirname(os.path.abspath(self.session_file)), "ig-note-state.json")
+        self.state_file = state_file
+        self._stale_note_id = self._load_note_state() if not dry_run else None
         self._lock = threading.Lock()
+
+    def _load_note_state(self):
+        if not self.state_file or not os.path.isfile(self.state_file):
+            return None
+        try:
+            with open(self.state_file, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            return None
+        note_id = data.get("note_id") if isinstance(data, dict) else None
+        return note_id if isinstance(note_id, (str, int)) and note_id else None
+
+    def _save_note_state(self):
+        if not self.state_file or self.dry_run:
+            return
+        try:
+            directory = os.path.dirname(os.path.abspath(self.state_file))
+            os.makedirs(directory, exist_ok=True)
+            tmp = self.state_file + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump({"note_id": self._last_note_id}, handle)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, self.state_file)
+        except OSError:
+            pass
+
+    def _clear_note_state(self):
+        self._stale_note_id = None
+        if not self.state_file:
+            return
+        try:
+            os.unlink(self.state_file)
+        except OSError:
+            pass
 
     def _session_mtime(self):
         try:
@@ -325,6 +372,9 @@ class InstagramAdapter(Adapter):
                 self._last_note_id = created.get("id")
             else:
                 self._last_note_id = getattr(created, "id", None)
+            self._stale_note_id = None
+            self._delete_pending = False
+            self._save_note_state()
         except Exception as exc:
             if any(marker in type(exc).__name__.lower() for marker in AUTH_ERROR_MARKERS):
                 return self._disable(f"session rejected ({type(exc).__name__}); re-run setup")
@@ -339,21 +389,61 @@ class InstagramAdapter(Adapter):
         self._last_track_key = event.track_key
         return "ok: music note" if posted_music else "ok"
 
+    def _delete_note_locked(self):
+        if self.dry_run:
+            self._last_note_id = None
+            return "dry-run: note would be deleted"
+        note_id = self._last_note_id if self._last_note_id is not None else self._stale_note_id
+        if note_id is None:
+            self._delete_pending = False
+            return "no posted note to delete"
+        try:
+            client = self._load_client()
+            client.delete_note(note_id)
+        except Exception as exc:
+            self._delete_pending = True
+            self._delete_retry_at = self.clock() + 30
+            return f"note delete failed ({type(exc).__name__}); will retry, expires within 24 hours"
+        self._last_note_id = None
+        self._delete_pending = False
+        self._clear_note_state()
+        return "note deleted"
+
+    def _clear_locked(self):
+        self._pending = None
+        self._pending_retries = 0
+        self._note_wanted = False
+        cleared_key = self._last_track_key
+        result = self._delete_note_locked()
+        if not self._delete_pending:
+            self._last_track_key = None
+            if cleared_key:
+                self._resume_bypass_key = cleared_key
+        return result
+
     def handle(self, event):
         with self._lock:
             self._maybe_recover()
+            if event.type != "playing":
+                return f"{event.type}: {self._clear_locked()}"
             if not self.enabled:
                 return f"disabled: {self.disabled_reason}" if self.disabled_reason else "disabled"
-            if event.type != "playing":
-                self._pending = None
-                self._pending_retries = 0
-                return "ignored"
+            self._note_wanted = True
+            self._delete_pending = False
             if event.track_key == self._last_track_key:
                 self._pending = None
                 self._pending_retries = 0
                 return "duplicate"
             now = self.clock()
             self._pending_retries = 0
+            if event.track_key == self._resume_bypass_key:
+                self._resume_bypass_key = None
+                if now - self._last_bypass_at >= self.min_interval:
+                    self._last_bypass_at = now
+                    self._pending = None
+                    return self._post(event)
+            else:
+                self._resume_bypass_key = None
             if now - self._last_posted_at < self.min_interval:
                 self._pending = event
                 return "queued: latest track held until the note interval passes"
@@ -363,6 +453,15 @@ class InstagramAdapter(Adapter):
     def flush(self):
         with self._lock:
             self._maybe_recover()
+            if not self._note_wanted and not self.dry_run:
+                if self._stale_note_id is not None and self._last_note_id is None:
+                    if not self.enabled:
+                        return None
+                    return f"stale note from previous run: {self._delete_note_locked()}"
+                if self._delete_pending and self.clock() >= self._delete_retry_at:
+                    if not self.enabled:
+                        return None
+                    return self._delete_note_locked()
             if not self.enabled or self._pending is None:
                 return None
             event = self._pending
@@ -377,22 +476,16 @@ class InstagramAdapter(Adapter):
 
     def hide(self):
         with self._lock:
-            self._pending = None
-            self._pending_retries = 0
-            self._last_track_key = None
+            result = self._clear_locked()
+            self._resume_bypass_key = None
             if self.dry_run:
                 return "dry-run: note would be deleted and updates stopped"
-            if self._last_note_id is None:
+            if result == "no posted note to delete":
                 return "no posted note to delete; updates stopped"
-            try:
-                client = self._load_client()
-                client.delete_note(self._last_note_id)
-            except Exception as exc:
-                return f"note delete failed ({type(exc).__name__}); it expires within 24 hours"
-            self._last_note_id = None
-            return "note deleted"
+            return result
 
     def close(self):
         with self._lock:
-            self._pending = None
-            self._pending_retries = 0
+            result = self._clear_locked()
+            self._resume_bypass_key = None
+            return result

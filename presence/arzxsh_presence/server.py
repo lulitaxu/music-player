@@ -3,6 +3,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -335,6 +336,12 @@ def main():
                     log(f"  {adapter.name}: {result}")
 
     threading.Thread(target=flush_loop, daemon=True).start()
+
+    def request_shutdown(signum, frame):
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, request_shutdown)
+    signal.signal(signal.SIGINT, request_shutdown)
     log(f"arzxsh-presence listening on http://{host}:{port}")
     for adapter in adapters:
         state = "enabled" if adapter.enabled else f"disabled ({adapter.disabled_reason})"
@@ -347,9 +354,11 @@ def main():
         stop_flush.set()
         for adapter in adapters:
             try:
-                adapter.close()
+                result = adapter.close()
             except Exception:
-                pass
+                result = None
+            if result:
+                log(f"  {adapter.name}: {result}")
         server.server_close()
 
 

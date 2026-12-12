@@ -118,10 +118,11 @@ class InstagramAdapterTests(unittest.TestCase):
         self.assertFalse(adapter.enabled)
         self.assertTrue(adapter.disabled_reason)
 
-    def test_pause_ignored(self):
+    def test_pause_deletes_note_dry_run(self):
         adapter, _ = self.make_adapter()
+        adapter.handle(playing())
         event = NowPlayingEvent.from_dict({"type": "paused", "title": "Song"})
-        self.assertEqual(adapter.handle(event), "ignored")
+        self.assertIn("paused: dry-run: note would be deleted", adapter.handle(event))
 
     def test_min_interval_floor(self):
         adapter = InstagramAdapter(dry_run=True, min_interval=5)
@@ -835,6 +836,90 @@ class AdversarialPresenceTests(unittest.TestCase):
         self.assertIn("no posted note", adapter.hide())
         clock[0] += 1000
         self.assertEqual(adapter.handle(playing()), "ok: music note")
+
+    def test_pause_deletes_note_immediately_and_resume_reposts(self):
+        client, calls = self.make_client(tracks=[fake_track("Song", "Artist")])
+        adapter, clock, _ = self.make_adapter(client)
+        self.assertEqual(adapter.handle(playing()), "ok: music note")
+        clock[0] += 10
+        paused = NowPlayingEvent.from_dict({"type": "paused", "title": "Song", "artist": "Artist"})
+        self.assertEqual(adapter.handle(paused), "paused: note deleted")
+        self.assertEqual(calls["delete"], ["music-1"])
+        self.assertIsNone(adapter._last_note_id)
+        clock[0] += 5
+        self.assertEqual(adapter.handle(playing()), "ok: music note")
+        self.assertEqual(len(calls["music"]), 2)
+
+    def test_stopped_deletes_note_and_queued_track_never_reposts(self):
+        client, calls = self.make_client(tracks=[fake_track("Song", "Artist")])
+        adapter, clock, _ = self.make_adapter(client)
+        adapter.handle(playing())
+        clock[0] += 30
+        self.assertTrue(adapter.handle(playing(title="Other")).startswith("queued"))
+        stopped = NowPlayingEvent.from_dict({"type": "stopped"})
+        self.assertEqual(adapter.handle(stopped), "stopped: note deleted")
+        clock[0] += 1000
+        self.assertIsNone(adapter.flush())
+        self.assertEqual(len(calls["music"]), 1)
+
+    def test_repeated_pause_resume_toggle_is_rate_limited(self):
+        client, calls = self.make_client(tracks=[fake_track("Song", "Artist")])
+        adapter, clock, _ = self.make_adapter(client)
+        adapter.handle(playing())
+        paused = NowPlayingEvent.from_dict({"type": "paused", "title": "Song", "artist": "Artist"})
+        clock[0] += 10
+        adapter.handle(paused)
+        clock[0] += 5
+        self.assertEqual(adapter.handle(playing()), "ok: music note")
+        clock[0] += 10
+        adapter.handle(paused)
+        clock[0] += 5
+        self.assertTrue(adapter.handle(playing()).startswith("queued"))
+        self.assertEqual(len(calls["music"]), 2)
+        clock[0] += 200
+        self.assertEqual(adapter.flush(), "ok: music note")
+
+    def test_close_deletes_note(self):
+        client, calls = self.make_client(tracks=[fake_track("Song", "Artist")])
+        adapter, _, directory = self.make_adapter(client)
+        adapter.handle(playing())
+        self.assertTrue(os.path.isfile(os.path.join(directory, "ig-note-state.json")))
+        self.assertEqual(adapter.close(), "note deleted")
+        self.assertEqual(calls["delete"], ["music-1"])
+        self.assertFalse(os.path.exists(os.path.join(directory, "ig-note-state.json")))
+
+    def test_failed_pause_delete_retries_on_flush(self):
+        client, calls = self.make_client(tracks=[fake_track("Song", "Artist")])
+        adapter, clock, _ = self.make_adapter(client)
+        adapter.handle(playing())
+        attempts = []
+
+        def flaky_delete(note_id):
+            attempts.append(note_id)
+            if len(attempts) == 1:
+                raise RuntimeError("boom")
+            calls["delete"].append(note_id)
+
+        client.delete_note = flaky_delete
+        paused = NowPlayingEvent.from_dict({"type": "paused", "title": "Song", "artist": "Artist"})
+        self.assertIn("delete failed", adapter.handle(paused))
+        self.assertIsNone(adapter.flush())
+        clock[0] += 31
+        self.assertEqual(adapter.flush(), "note deleted")
+        self.assertEqual(calls["delete"], ["music-1"])
+
+    def test_stale_note_from_previous_run_deleted_on_flush(self):
+        client, calls = self.make_client(tracks=[fake_track("Song", "Artist")])
+        adapter, _, directory = self.make_adapter(client)
+        adapter.handle(playing())
+        adapter2 = InstagramAdapter(
+            session_file=os.path.join(directory, "ig-session.json"),
+            dry_run=False, min_interval=180, clock=lambda: 2000.0)
+        adapter2._client = client
+        self.assertEqual(adapter2._stale_note_id, "music-1")
+        self.assertIn("stale note", adapter2.flush())
+        self.assertEqual(calls["delete"], ["music-1"])
+        self.assertFalse(os.path.exists(os.path.join(directory, "ig-note-state.json")))
 
     def test_auth_disable_recovers_when_session_file_changes(self):
         class LoginRequired(Exception):
