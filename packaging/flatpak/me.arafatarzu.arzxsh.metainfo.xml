@@ -57,6 +57,11 @@
     <content_attribute id="social-contacts">none</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.6.34" date="2026-12-12">
+      <description>
+        <p>Security fixes: the command-line app no longer sends the local backend token to artwork servers or to an unverified local process, track ids are strictly validated before download or analysis, audio streams cannot masquerade as web pages on the player origin, and the presence bridge only reaches loopback and private-network addresses. Instagram presence now deletes its music note when playback pauses, stops or closes, and reposts on resume.</p>
+      </description>
+    </release>
     <release version="0.6.33" date="2026-12-12">
       <description>
         <p>Listening presence: optionally share what is playing to Discord and as an Instagram music note through the open-source presence bridge, with hide controls and a private session. Playback fixes: covers never show the previous track, and a song that fails to load retries once before giving up.</p>
