@@ -123,12 +123,18 @@ _CSP = (
 )
 # Coarse budget for the routes that shell out to yt-dlp / upstream
 # fetches: generous for one interactive user, useless for a loop.
-_EXPENSIVE_PREFIXES = ("/search", "/stream", "/audio", "/download",
+_EXPENSIVE_PREFIXES = ("/search", "/stream", "/download",
                        "/radio", "/artist", "/album", "/playlist", "/lyrics", "/song",
                        "/analyze", "/ai")
 _RATE_LIMIT = 120  # requests per minute across the expensive routes
+# /audio gets its own, far larger budget: one playing track makes many
+# range requests, and counting them against the resolve budget made
+# playback itself trip 429s mid-song. Resolution stays cached and
+# single-flight, so a range request is a cheap proxy hop.
+_AUDIO_RATE_LIMIT = 900
 _rate_state: dict[str, float] = {}
-_rate_count = 0
+_rate_counts: dict[str, int] = {}
+_rate_lock = threading.Lock()
 
 
 def _host_allowed(host_header: str) -> bool:
@@ -140,22 +146,25 @@ def _host_allowed(host_header: str) -> bool:
     return host in _ALLOWED_HOSTS
 
 
-def _rate_ok() -> bool:
-    global _rate_count
+def _rate_ok(bucket: str = "expensive", limit: int = _RATE_LIMIT) -> bool:
     now = time.time()
-    window = _rate_state.get("window", 0.0)
-    if now - window >= 60:
-        _rate_state["window"] = now
-        _rate_count = 0
-    _rate_count += 1
-    return _rate_count <= _RATE_LIMIT
+    with _rate_lock:
+        window = _rate_state.get(bucket, 0.0)
+        if now - window >= 60:
+            _rate_state[bucket] = now
+            _rate_counts[bucket] = 0
+        _rate_counts[bucket] = _rate_counts.get(bucket, 0) + 1
+        return _rate_counts[bucket] <= limit
 
 
 @app.middleware("http")
 async def _guard(request: Request, call_next):
     if not _host_allowed(request.headers.get("host", "")):
         return JSONResponse({"detail": "host not allowed"}, status_code=400)
-    if request.url.path.startswith(_EXPENSIVE_PREFIXES) and not _rate_ok():
+    if request.url.path.startswith("/audio/"):
+        if not _rate_ok("audio", _AUDIO_RATE_LIMIT):
+            return JSONResponse({"detail": "rate limit exceeded"}, status_code=429)
+    elif request.url.path.startswith(_EXPENSIVE_PREFIXES) and not _rate_ok():
         return JSONResponse({"detail": "rate limit exceeded"}, status_code=429)
     needs_token = request.method in ("POST", "PUT", "PATCH", "DELETE") \
         or request.url.path == "/local" \
@@ -179,20 +188,53 @@ async def _guard(request: Request, call_next):
 # vector for any caller who could reach the service.
 _CACHE_MAX = 256
 _cache: "OrderedDict[str, tuple[float, object]]" = OrderedDict()
+_cache_lock = threading.Lock()
+_inflight: dict[str, threading.Lock] = {}
+
+
+def _cache_get(key: str):
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit and hit[0] > time.time():
+            _cache.move_to_end(key)
+            return hit[1]
+    return None
+
+
+def _cache_pop(key: str) -> None:
+    with _cache_lock:
+        _cache.pop(key, None)
 
 
 def cached(key: str, ttl: float, fn):
-    now = time.time()
-    hit = _cache.get(key)
-    if hit and hit[0] > now:
-        _cache.move_to_end(key)
-        return hit[1]
-    val = fn()
-    _cache[key] = (now + ttl, val)
-    _cache.move_to_end(key)
-    while len(_cache) > _CACHE_MAX:
-        _cache.popitem(last=False)
-    return val
+    # Single-flight per key: warm-next, idle-deck preload and the play
+    # request itself used to resolve the same track through yt-dlp
+    # concurrently, which is exactly the load that froze playback on
+    # a 4GB laptop. Waiters share the first caller's result.
+    hit = _cache_get(key)
+    if hit is not None:
+        return hit
+    with _cache_lock:
+        lock = _inflight.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _inflight[key] = lock
+    with lock:
+        try:
+            hit = _cache_get(key)
+            if hit is not None:
+                return hit
+            val = fn()
+            with _cache_lock:
+                _cache[key] = (time.time() + ttl, val)
+                _cache.move_to_end(key)
+                while len(_cache) > _CACHE_MAX:
+                    _cache.popitem(last=False)
+            return val
+        finally:
+            with _cache_lock:
+                if _inflight.get(key) is lock:
+                    del _inflight[key]
 
 
 # --- shape helpers (mirror the app's Track / Artist models) -------------------
@@ -705,7 +747,7 @@ def audio(video_id: str, request: Request):
         raise HTTPException(502, f"audio fetch failed: {e.__class__.__name__}")
     if upstream.status_code not in (200, 206):
         upstream.close()
-        _cache.pop(f"stream:{video_id}", None)
+        _cache_pop(f"stream:{video_id}")
         try:
             resolved = cached(f"stream:{video_id}", 300, lambda: _resolve_stream(video_id))
             url = resolved.get("url")
@@ -1312,7 +1354,7 @@ def _registry_lookup(track_id: str):
 @app.get("/local")
 def local_library(fresh: int = 0):
     if fresh:
-        _cache.pop("local:scan", None)
+        _cache_pop("local:scan")
     return cached(
         "local:scan", 20,
         lambda: {"dir": str(_MUSIC_DIR), "tracks": _scan_local()},
@@ -1383,7 +1425,7 @@ def local_delete(track_id: str):
         pass
     except OSError:
         raise HTTPException(500, "could not delete the file")
-    _cache.pop("local:scan", None)
+    _cache_pop("local:scan")
     _scan_local()
     return {"ok": True, "deleted": track_id}
 
@@ -1521,7 +1563,7 @@ def heal_local(track_id: str):
     if art is None and not lyrics_text:
         return {"ok": False, "changed": False, "track": track}
     _embed_art_lyrics(path, lyrics_text, art)
-    _cache.pop("local:scan", None)
+    _cache_pop("local:scan")
     return {"ok": True, "changed": True, "track": _local_track(path)}
 
 
@@ -1682,7 +1724,7 @@ def download(video_id: str, title: str = "", artist: str = ""):
     _DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
     for existing in _DOWNLOADS_DIR.iterdir():
         if existing.is_file() and existing.stem == name and existing.suffix.lower() in _AUDIO_EXTS:
-            _cache.pop("local:scan", None)
+            _cache_pop("local:scan")
             _scan_local()
             return {"ok": True, "already": True, "track": _local_track(existing)}
     opts = {
@@ -1731,7 +1773,7 @@ def download(video_id: str, title: str = "", artist: str = ""):
     thumbs = (info or {}).get("thumbnails") or []
     _download_extras(dest, video_id,
                      hi_res_art(thumbs[-1].get("url", "")) if thumbs else "")
-    _cache.pop("local:scan", None)
+    _cache_pop("local:scan")
     _scan_local()
     return {"ok": True, "already": False, "track": _local_track(dest)}
 

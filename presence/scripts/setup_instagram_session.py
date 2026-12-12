@@ -129,13 +129,20 @@ def main():
             os.chmod(path.parent, 0o700)
         except OSError:
             pass
+    tmp_path = path.with_name(path.name + ".tmp")
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         os.close(fd)
-        os.chmod(path, 0o600)
-        client.dump_settings(str(path))
+        os.chmod(tmp_path, 0o600)
+        client.dump_settings(str(tmp_path))
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path)
         os.chmod(path, 0o600)
     except Exception as exc:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
         print(f"Session could not be saved: {type(exc).__name__}.", file=sys.stderr)
         return 1
     print(f"Session saved to {path} (chmod 600).")

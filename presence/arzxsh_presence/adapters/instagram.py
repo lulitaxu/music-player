@@ -14,9 +14,12 @@ NOTE_LIMIT = 60
 DEFAULT_MIN_INTERVAL = 180
 AUTH_ERROR_MARKERS = ("login", "challenge", "unauthorized", "auth", "checkpoint", "session")
 CACHE_LIMIT = 500
+NEGATIVE_CACHE_TTL = 7 * 24 * 3600
 TITLE_MATCH_FLOOR = 0.72
 ARTIST_MATCH_FLOOR = 0.55
-_BRACKETED = re.compile(r"[\(\[\{][^\)\]\}]*[\)\]\}]")
+_BRACKETED = re.compile(r"[\(\[\{]([^\)\]\}]*)[\)\]\}]")
+_BRACKET_NOISE = re.compile(
+    r"\b(official|audio|video|lyric|lyrics|visualizer|remaster(ed)?|hd|4k)\b")
 _FEATURING = re.compile(r"\b(feat|ft|featuring|with)\b.*$")
 _SUFFIX = re.compile(
     r"\b(official|audio|video|lyric|lyrics|visualizer|remaster(ed)?|sped up|slowed|"
@@ -31,13 +34,24 @@ def format_note(title, artist):
     return text[: NOTE_LIMIT - 1].rstrip() + "\u2026"
 
 
+def _strip_tail(pattern, text):
+    match = pattern.search(text)
+    if match and match.start() > 0 and text[: match.start()].strip():
+        return text[: match.start()]
+    return text
+
+
 def normalize(text):
     folded = unicodedata.normalize("NFKD", str(text or ""))
     folded = "".join(ch for ch in folded if not unicodedata.combining(ch)).casefold()
-    folded = _BRACKETED.sub(" ", folded)
-    folded = _FEATURING.sub(" ", folded)
-    folded = _SUFFIX.sub(" ", folded)
-    folded = re.sub(r"[^a-z0-9]+", " ", folded)
+
+    def bracket(match):
+        return " " if _BRACKET_NOISE.search(match.group(1)) else f" {match.group(1)} "
+
+    folded = _BRACKETED.sub(bracket, folded)
+    folded = _strip_tail(_FEATURING, folded)
+    folded = _strip_tail(_SUFFIX, folded)
+    folded = re.sub(r"[^\w]+", " ", folded, flags=re.UNICODE)
     return " ".join(folded.split())
 
 
@@ -50,8 +64,8 @@ def _similarity(left, right):
     ratio = difflib.SequenceMatcher(None, a, b).ratio()
     spaceless = difflib.SequenceMatcher(None, a.replace(" ", ""), b.replace(" ", "")).ratio()
     tokens_a, tokens_b = set(a.split()), set(b.split())
-    overlap = len(tokens_a & tokens_b) / max(1, min(len(tokens_a), len(tokens_b)))
-    return max(ratio, spaceless, overlap if overlap == 1.0 else 0.0)
+    overlap = 2 * len(tokens_a & tokens_b) / max(1, len(tokens_a) + len(tokens_b))
+    return max(ratio, spaceless, overlap)
 
 
 def _track_field(track, *names):
@@ -141,24 +155,48 @@ class InstagramAdapter(Adapter):
         self._pending = None
         self._pending_retries = 0
         self._client = None
+        self._client_session_mtime = None
+        self._disabled_session_mtime = None
         self._last_note_id = None
         self._lock = threading.Lock()
+
+    def _session_mtime(self):
+        try:
+            return os.path.getmtime(self.session_file) if self.session_file else None
+        except OSError:
+            return None
 
     def _disable(self, reason):
         self.enabled = False
         self.disabled_reason = reason
         self._pending = None
         self._client = None
+        self._client_session_mtime = None
+        self._disabled_session_mtime = self._session_mtime()
         return f"disabled: {reason}"
 
+    def _maybe_recover(self):
+        if self.enabled or self.dry_run or not self.session_file:
+            return
+        mtime = self._session_mtime()
+        if mtime is not None and mtime != self._disabled_session_mtime:
+            self.enabled = True
+            self.disabled_reason = ""
+            self._disabled_session_mtime = None
+
     def _load_client(self):
-        if self._client is not None:
+        mtime = self._session_mtime()
+        if self._client is not None and self._client_session_mtime is None:
+            self._client_session_mtime = mtime
+            return self._client
+        if self._client is not None and mtime == self._client_session_mtime:
             return self._client
         from instagrapi import Client
 
         client = Client()
         client.load_settings(self.session_file)
         self._client = client
+        self._client_session_mtime = mtime
         return client
 
     def _cache_key(self, event):
@@ -194,19 +232,42 @@ class InstagramAdapter(Adapter):
         except OSError:
             pass
 
+    def _evict_cache(self, event):
+        cache = self._load_cache()
+        if cache.pop(self._cache_key(event), None) is not None:
+            self._save_cache()
+
     def _find_music_track(self, client, event):
         cache = self._load_cache()
         key = self._cache_key(event)
         if key in cache:
-            return cache[key]
-        tracks = client.search_music(f"{event.title} {event.artist}".strip())
+            entry = cache[key]
+            track = entry.get("track") if isinstance(entry, dict) and "track" in entry else entry
+            cached_at = entry.get("cached_at") if isinstance(entry, dict) else None
+            if track is None:
+                fresh = (
+                    isinstance(cached_at, (int, float))
+                    and not isinstance(cached_at, bool)
+                    and self.clock() - cached_at < NEGATIVE_CACHE_TTL
+                )
+                if fresh:
+                    return None
+            elif (
+                isinstance(track, dict)
+                and (track.get("audio_asset_id") or track.get("id"))
+                and track.get("audio_cluster_id")
+                and match_score(event.title, event.artist, track) is not None
+            ):
+                return track
+            cache.pop(key, None)
+        tracks = client.search_music(f"{event.title} {event.artist}".strip()[:200])
         match = best_match(event.title, event.artist, tracks)
         cached = cacheable_track(match) if match is not None else None
         if cached is not None and not (cached["audio_asset_id"] or cached["id"]):
             cached = None
         if cached is not None and not cached["audio_cluster_id"]:
             cached = None
-        cache[key] = cached
+        cache[key] = {"track": cached, "cached_at": self.clock()}
         while len(cache) > CACHE_LIMIT:
             cache.pop(next(iter(cache)))
         self._save_cache()
@@ -249,10 +310,13 @@ class InstagramAdapter(Adapter):
                     track = self._find_music_track(client, event)
                     if track is not None:
                         created = client.create_music_note(track, text="", audience=audience)
+                        if created is None:
+                            raise RuntimeError("music note creation returned nothing")
                         posted_music = True
                 except Exception as exc:
                     if any(marker in type(exc).__name__.lower() for marker in AUTH_ERROR_MARKERS):
                         raise
+                    self._evict_cache(event)
                     created = None
                     posted_music = False
             if created is None:
@@ -277,6 +341,7 @@ class InstagramAdapter(Adapter):
 
     def handle(self, event):
         with self._lock:
+            self._maybe_recover()
             if not self.enabled:
                 return f"disabled: {self.disabled_reason}" if self.disabled_reason else "disabled"
             if event.type != "playing":
@@ -297,6 +362,7 @@ class InstagramAdapter(Adapter):
 
     def flush(self):
         with self._lock:
+            self._maybe_recover()
             if not self.enabled or self._pending is None:
                 return None
             event = self._pending
@@ -313,8 +379,8 @@ class InstagramAdapter(Adapter):
         with self._lock:
             self._pending = None
             self._pending_retries = 0
+            self._last_track_key = None
             if self.dry_run:
-                self._last_track_key = None
                 return "dry-run: note would be deleted and updates stopped"
             if self._last_note_id is None:
                 return "no posted note to delete; updates stopped"
@@ -324,7 +390,6 @@ class InstagramAdapter(Adapter):
             except Exception as exc:
                 return f"note delete failed ({type(exc).__name__}); it expires within 24 hours"
             self._last_note_id = None
-            self._last_track_key = None
             return "note deleted"
 
     def close(self):

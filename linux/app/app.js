@@ -2376,10 +2376,23 @@ function startAt(idx, fade, tr) {
   if (fade) { activeDeck = to; idleDeck = from; }
   const wasPreloaded = to.trackId === track.id && to.el.src && !to.el.error;
   to.trackId = track.id;
+  to.generation = (to.generation || 0) + 1;
+  const generation = to.generation;
   if (!wasPreloaded) to.el.src = urlFor(track);
   to.el.currentTime = fade && tr ? (tr.inSkip || 0) : 0;
   if (webAudioOk) setDeckLevel(to, 1);
-  to.el.play().catch((err) => { if (!err || err.name !== "AbortError") onTrackError(to); });
+  to.el.play().catch((err) => {
+    if (err && err.name === "AbortError") {
+      setTimeout(() => {
+        if (to === activeDeck && to.generation === generation && player.playing
+          && player.current && player.current.id === track.id && to.el.paused) {
+          to.el.play().catch(() => onTrackError(to));
+        }
+      }, 250);
+      return;
+    }
+    onTrackError(to);
+  });
   if (fade) {
     const F = Math.max(0.4, (tr && tr.length) || settings.crossfade || 3);
     const style = (tr && tr.style) || "fade";
@@ -2401,7 +2414,11 @@ function startAt(idx, fade, tr) {
     }
     rampDeck(to, (tr && tr.inGain) || 1, F);
     rampDeck(from, 0, F);
+    const fromGeneration = from.generation || 0;
+    const fromTrackId = from.trackId;
     setTimeout(() => {
+      if (from === activeDeck || (from.generation || 0) !== fromGeneration
+        || from.trackId !== fromTrackId) return;
       from.el.pause();
       from.trackId = null;
       setDeckFilter(from, 18000);
@@ -2476,9 +2493,23 @@ function togglePlay() {
   markCurrentRows();
   wakeMotionLoop(500);
 }
+let trackErrorRetriedFor = null;
 function onTrackError(deck) {
   if (deck !== activeDeck) return;
   if (!player.current || deck.trackId !== player.current.id) return;
+  const trackId = player.current.id;
+  const index = player.index;
+  if (trackErrorRetriedFor !== trackId) {
+    trackErrorRetriedFor = trackId;
+    setTimeout(() => {
+      if (player.current && player.current.id === trackId && player.index === index
+        && activeDeck.el.paused) {
+        activeDeck.trackId = null;
+        startAt(index, false);
+      }
+    }, 800);
+    return;
+  }
   stopPlayback();
   $("#playError").classList.remove("hidden");
 }
@@ -2507,6 +2538,7 @@ decks.forEach((deck) => {
   });
   deck.el.addEventListener("playing", () => {
     if (deck !== activeDeck) return;
+    trackErrorRetriedFor = null;
     hidePlayError();
     player.playing = true;
     syncPlayButtons();
@@ -2702,28 +2734,45 @@ const npArtLayers = [$("#npArtBack"), $("#npArt")];
 let npArtActive = 1;
 const npBackdropLayers = [$("#npBackdropBack"), $("#npBackdrop")];
 let npBackdropActive = 1;
+let npArtGeneration = 0;
 function crossfadeNpArt(src) {
   const outgoing = npArtLayers[npArtActive];
   const incoming = npArtLayers[1 - npArtActive];
   if (!incoming || !outgoing) return;
-  if (incoming.getAttribute("src") === src && incoming.classList.contains("active")) return;
-  if (outgoing.getAttribute("src") === src && outgoing.classList.contains("active")) return;
-  incoming.dataset.fullSrc = src;
-  delete incoming.dataset.fbk;
-  incoming.src = src;
-  incoming.classList.add("active");
-  outgoing.classList.remove("active");
-  npArtActive = 1 - npArtActive;
+  if (outgoing.dataset.fullSrc === src && outgoing.classList.contains("active")) return;
+  const generation = ++npArtGeneration;
+  if (!src) {
+    npArtLayers.forEach((img) => {
+      img.classList.remove("active");
+      img.removeAttribute("src");
+      delete img.dataset.fullSrc;
+    });
+    return;
+  }
+  const probe = new Image();
+  probe.onload = () => {
+    if (generation !== npArtGeneration) return;
+    incoming.dataset.fullSrc = src;
+    incoming.src = probe.src;
+    incoming.classList.add("active");
+    outgoing.classList.remove("active");
+    npArtActive = 1 - npArtActive;
+  };
+  probe.onerror = () => {
+    if (generation !== npArtGeneration) return;
+    const fallback = artMed(src);
+    if (fallback && fallback !== src) {
+      probe.onerror = () => {
+        if (generation !== npArtGeneration) return;
+        npArtLayers.forEach((img) => img.classList.remove("active"));
+      };
+      probe.src = fallback;
+      return;
+    }
+    npArtLayers.forEach((img) => img.classList.remove("active"));
+  };
+  probe.src = src;
 }
-npArtLayers.forEach((img) => {
-  if (!img) return;
-  img.addEventListener("error", () => {
-    const want = img.dataset.fullSrc;
-    if (!want || img.dataset.fbk === want) return;
-    img.dataset.fbk = want;
-    img.src = artMed(want);
-  });
-});
 function crossfadeNpBackdrop(src) {
   const outgoing = npBackdropLayers[npBackdropActive];
   const incoming = npBackdropLayers[1 - npBackdropActive];
@@ -2756,7 +2805,8 @@ function onTrackChanged(track) {
   hidePlayError();
   $("#player").classList.remove("hidden");
   document.body.classList.remove("no-player");
-  $("#pArt").src = artSmall(track.artwork);
+  if (track.artwork) $("#pArt").src = artSmall(track.artwork);
+  else $("#pArt").removeAttribute("src");
   $("#pTitle").textContent = track.title;
   $("#pArtist").textContent = track.artist;
   crossfadeNpArt(track.artwork || "");

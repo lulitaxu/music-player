@@ -79,9 +79,12 @@ class DiscordAdapter(Adapter):
         self._sock.sendall(struct.pack("<II", opcode, len(data)) + data)
 
     def _recv(self):
-        header = self._sock.recv(8)
-        if len(header) < 8:
-            raise ConnectionError("discord ipc closed")
+        header = b""
+        while len(header) < 8:
+            chunk = self._sock.recv(8 - len(header))
+            if not chunk:
+                raise ConnectionError("discord ipc closed")
+            header += chunk
         opcode, length = struct.unpack("<II", header)
         if opcode not in (OP_HANDSHAKE, OP_FRAME) or length > MAX_FRAME:
             raise ConnectionError("discord ipc protocol error")

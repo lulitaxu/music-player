@@ -776,6 +776,90 @@ class CorsTests(ServerHttpTests):
         self.assertNotIn("Access-Control-Allow-Origin", headers)
 
 
+class AdversarialPresenceTests(unittest.TestCase):
+    make_adapter = MusicNoteTests.make_adapter
+    make_client = MusicNoteTests.make_client
+    def test_subset_title_same_artist_is_wrong_song(self):
+        self.assertIsNone(best_match(
+            "Love", "Taylor Swift", [fake_track("Love Story", "Taylor Swift")]))
+
+    def test_normalize_keeps_bangla_with_and_remix(self):
+        self.assertTrue(normalize("ভালোবাসা"))
+        self.assertEqual(normalize("With or Without You"), "with or without you")
+        self.assertNotEqual(normalize("Song (Remix)"), normalize("Song"))
+        self.assertEqual(normalize("Song (Official Video)"), "song")
+
+    def test_poisoned_cache_entry_revalidated_and_researched(self):
+        client, calls = self.make_client(tracks=[fake_track("Song", "Artist")])
+        adapter, _, directory = self.make_adapter(client)
+        cache_path = os.path.join(directory, "ig-music-cache.json")
+        Path(cache_path).write_text(json.dumps({
+            "song|artist": {"track": {
+                "id": "evil", "audio_asset_id": 9, "audio_cluster_id": 9,
+                "title": "Other Song", "display_artist": "Someone"},
+                "cached_at": 1000.0}}))
+        self.assertEqual(adapter.handle(playing()), "ok: music note")
+        self.assertEqual(calls["search"], ["Song Artist"])
+        self.assertEqual(calls["music"][0][0]["title"], "Song")
+
+    def test_negative_cache_expires(self):
+        client, calls = self.make_client(tracks=[])
+        adapter, clock, _ = self.make_adapter(client)
+        self.assertEqual(adapter.handle(playing()), "ok")
+        clock[0] += 8 * 24 * 3600
+        self.assertEqual(adapter.handle(playing(title="Other")), "ok")
+        clock[0] += 1000
+        adapter.handle(playing())
+        self.assertEqual(calls["search"].count("Song Artist"), 2)
+
+    def test_stale_cached_id_evicted_after_music_failure(self):
+        client, calls = self.make_client(
+            tracks=[fake_track("Song", "Artist")], music_error=RuntimeError("gone"))
+        adapter, clock, directory = self.make_adapter(client)
+        self.assertEqual(adapter.handle(playing()), "ok")
+        cache = json.loads(Path(directory, "ig-music-cache.json").read_text())
+        self.assertNotIn("song|artist", cache)
+
+    def test_music_note_returning_none_falls_back_to_text(self):
+        client, calls = self.make_client(tracks=[fake_track("Song", "Artist")])
+        client.create_music_note = lambda track, text="", audience=None: None
+        adapter, _, _ = self.make_adapter(client)
+        self.assertEqual(adapter.handle(playing()), "ok")
+        self.assertEqual(len(calls["text"]), 1)
+
+    def test_hide_without_note_clears_duplicate_state(self):
+        client, calls = self.make_client(tracks=[fake_track("Song", "Artist")])
+        adapter, clock, _ = self.make_adapter(client)
+        adapter.handle(playing())
+        adapter._last_note_id = None
+        self.assertIn("no posted note", adapter.hide())
+        clock[0] += 1000
+        self.assertEqual(adapter.handle(playing()), "ok: music note")
+
+    def test_auth_disable_recovers_when_session_file_changes(self):
+        class LoginRequired(Exception):
+            pass
+
+        client, calls = self.make_client(
+            tracks=[fake_track("Song", "Artist")], search_error=LoginRequired())
+        adapter, clock, directory = self.make_adapter(client)
+        self.assertIn("disabled", adapter.handle(playing()))
+        session = Path(directory, "ig-session.json")
+        os.utime(session, (clock[0] + 5000, clock[0] + 5000))
+        client2, _ = self.make_client(tracks=[fake_track("Song", "Artist")])
+        adapter._client = client2
+        adapter._client_session_mtime = os.path.getmtime(session)
+        clock[0] += 1000
+        self.assertEqual(adapter.handle(playing()), "ok: music note")
+
+    def test_discord_short_header_reads(self):
+        adapter = DiscordAdapter("123")
+        frame = ipc_frame({"evt": "READY"})
+        adapter._sock = FakeDiscordSocket([frame[:3], frame[3:]])
+        opcode, payload = adapter._recv()
+        self.assertEqual(payload["evt"], "READY")
+
+
 if __name__ == "__main__":
     unittest.main()
 
