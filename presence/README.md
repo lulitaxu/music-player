@@ -7,7 +7,7 @@ Show what you are listening to in [arzxsh](https://arzxsh.arafatarzu.me) on Disc
 ## Honest limitations, read first
 
 - **Discord is official.** Rich Presence over Discord's local IPC socket, the same mechanism games and Spotify desktop use. Desktop only, because Discord mobile does not accept Rich Presence from other apps. Your profile shows "Listening to arzxsh" with song, artist, cover art and a progress timer.
-- **Instagram is unofficial.** Instagram Notes has no official API. Meta has not opened Notes in the Graph API, and Spotify's real-time "Listening now" Note is a private partnership, not something third-party apps can use. This project uses the unofficial [instagrapi](https://github.com/subzeroid/instagrapi) library to post a **text** Note like `🎧 Song - Artist` (60 character cap). It is not a Spotify music attachment, there is no playable preview, and it updates at most once every few minutes by design.
+- **Instagram is unofficial.** Instagram Notes has no official API. Meta has not opened Notes in the Graph API, and Spotify's real-time "Listening now" Note is a private partnership, not something third-party apps can use. This project uses the unofficial [instagrapi](https://github.com/subzeroid/instagrapi) library to post a native Instagram **music Note**: it searches Instagram's own music catalog for the track and attaches it, so people can tap your Note and hear a 30 second preview. It is not Spotify's private "Listening now" variant (no live-updating attachment, no Add to Spotify), and it updates at most once every few minutes by design. When the catalog has no confident match, it falls back to a text Note like `🎧 Song - Artist` (60 character cap).
 - **Instagram ToS risk is real.** Automating Instagram through a private API violates Instagram's Terms of Service. Your account can be restricted, checkpointed, or banned. The adapter is opt-in, dry-run is ON by default, and it only ever uses a session file you create yourself. **Do not point this at a main account you cannot afford to lose.** You run it at your own risk; the authors take no responsibility for account actions.
 
 ## Architecture
@@ -94,7 +94,7 @@ No setup needed: the bridge ships with the official arzxsh Discord application I
 
 ### Instagram (opt-in, read the warning above)
 
-1. `pip install instagrapi` (only needed for this adapter).
+1. `pip install 'instagrapi>=3.2.13'` (only needed for this adapter; older versions break music Note creation).
 2. Create a session file yourself, once, interactively, on your own machine:
 
 ```sh
@@ -113,7 +113,8 @@ If your two-factor login only offers approve-from-device and gives no code, choo
 The sessionid is a full login credential, same as your password. Paste it only into the script on your own machine, never share it, never commit it, never send it to anyone. The script uses it once, never stores or prints it, and saves only the resulting session file (chmod 600). If it stops working later, log in again in the browser and repeat with a fresh sessionid.
 
 3. Run with `ARZXSH_IG_SESSION_FILE=/path/to/ig-session.json`. Dry-run stays ON until you explicitly set `ARZXSH_IG_DRY_RUN=0`. In dry-run the adapter logs what it would post and touches nothing.
-4. Safety rails, always on: minimum 180 seconds between Notes (configurable via `ARZXSH_IG_MIN_INTERVAL`, floor 60), only on track change, same track never re-posted, 60 character truncation. Fast skipping queues only the latest track; stale tracks are dropped and the queued one posts when the interval passes. Pause/stop clears the queue. If instagrapi is missing or the session file is missing, unloadable, or rejected, the adapter disables itself cleanly and the bridge keeps running; `GET /health` reports the reason. Notes expire on their own after 24 hours; pause/stop does not delete the Note, it just stops updating it.
+4. Music Notes are on by default (`ARZXSH_IG_MUSIC_NOTES=0` forces text Notes). The bridge searches Instagram's catalog for `title artist`, requires a strong title and artist match (case, punctuation, accents, feat. credits and official-video suffixes normalized; weak matches rejected so the wrong song never posts), and caches results per track in `ig-music-cache.json` next to your session file (chmod 600, no credentials in it) so repeat plays skip the search. No match or any music error falls back to the text Note in the same update.
+5. Safety rails, always on: minimum 180 seconds between Notes (configurable via `ARZXSH_IG_MIN_INTERVAL`, floor 60), only on track change, same track never re-posted, 60 character truncation. Fast skipping queues only the latest track; stale tracks are dropped and the queued one posts when the interval passes. Pause/stop clears the queue. If instagrapi is missing or the session file is missing, unloadable, or rejected, the adapter disables itself cleanly and the bridge keeps running; `GET /health` reports the reason. Notes expire on their own after 24 hours; pause/stop does not delete the Note, it just stops updating it.
 
 ### Android on your LAN
 
@@ -136,6 +137,8 @@ Set `LASTFM_API_KEY`, `LASTFM_API_SECRET`, `LASTFM_SESSION_KEY` from https://www
 | `ARZXSH_IG_SESSION_FILE` | empty | Path to your instagrapi session file. |
 | `ARZXSH_IG_DRY_RUN` | `1` | `0` enables real Note posting. |
 | `ARZXSH_IG_MIN_INTERVAL` | `180` | Minimum seconds between Notes, floor 60. |
+| `ARZXSH_IG_MUSIC_NOTES` | `1` | `0` disables playable music Notes, text Notes only. |
+| `ARZXSH_IG_MUSIC_CACHE` | next to session file | Path of the track-match cache file. |
 | `LASTFM_API_KEY` / `LASTFM_API_SECRET` / `LASTFM_SESSION_KEY` | empty | Last.fm credentials. |
 
 ## Privacy controls

@@ -64,7 +64,7 @@ def main():
     try:
         from instagrapi import Client
     except ImportError:
-        print("instagrapi is not installed. Run: pip install instagrapi", file=sys.stderr)
+        print("instagrapi is not installed. Run: pip install 'instagrapi>=3.2.13'", file=sys.stderr)
         return 1
     default_path = Path.home() / ".config" / "arzxsh-presence" / "ig-session.json"
     raw_path = input(f"Session file path [{default_path}]: ").strip()

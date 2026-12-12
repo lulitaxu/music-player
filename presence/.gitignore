@@ -3,3 +3,4 @@ __pycache__/
 .env
 ig-session.json
 *session*.json
+ig-music-cache.json

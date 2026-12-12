@@ -21,7 +21,7 @@ from arzxsh_presence.adapters import discord as discord_module
 from arzxsh_presence.adapters import lastfm as lastfm_module
 from arzxsh_presence.adapters.base import Adapter
 from arzxsh_presence.adapters.discord import DiscordAdapter, build_activity, build_set_activity
-from arzxsh_presence.adapters.instagram import NOTE_LIMIT, InstagramAdapter, format_note
+from arzxsh_presence.adapters.instagram import NOTE_LIMIT, InstagramAdapter, best_match, format_note, normalize
 from arzxsh_presence.adapters.lastfm import LastFmAdapter, api_signature
 from arzxsh_presence.events import EventError, NowPlayingEvent
 from arzxsh_presence.server import DEFAULT_DISCORD_CLIENT_ID, PrivacyState, default_adapters, discord_client_id, make_handler
@@ -509,6 +509,139 @@ class InstagramRetryTests(unittest.TestCase):
     def test_bad_min_interval_falls_back(self):
         self.assertEqual(InstagramAdapter(dry_run=True, min_interval="abc").min_interval, 180)
         self.assertEqual(InstagramAdapter(dry_run=True, min_interval=float("inf")).min_interval, 180)
+
+
+def fake_track(title="Make It To The Morning", artist="PARTYNEXTDOOR"):
+    return type("Track", (), {
+        "id": "123", "audio_asset_id": 123, "audio_cluster_id": 456,
+        "title": title, "display_artist": artist, "subtitle": artist,
+        "highlight_start_times_in_ms": [15000],
+    })()
+
+
+class MusicNoteTests(unittest.TestCase):
+    def make_adapter(self, client, **kwargs):
+        clock = [1000.0]
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory, True)
+        session = os.path.join(directory, "ig-session.json")
+        Path(session).write_text("{}")
+        adapter = InstagramAdapter(
+            session_file=session, dry_run=False, min_interval=180,
+            clock=lambda: clock[0], **kwargs)
+        adapter._client = client
+        return adapter, clock, directory
+
+    def make_client(self, tracks=None, search_error=None, music_error=None):
+        calls = {"search": [], "music": [], "text": [], "delete": []}
+
+        class Client:
+            def search_music(self, query):
+                calls["search"].append(query)
+                if search_error:
+                    raise search_error
+                return tracks if tracks is not None else [fake_track()]
+
+            def create_music_note(self, track, text="", audience=None):
+                calls["music"].append((track, text, audience))
+                if music_error:
+                    raise music_error
+                return type("Note", (), {"id": "music-1"})()
+
+            def create_note(self, note, audience=None):
+                calls["text"].append(note)
+                return type("Note", (), {"id": "text-1"})()
+
+            def delete_note(self, note_id):
+                calls["delete"].append(note_id)
+
+        return Client(), calls
+
+    def test_music_note_posted_on_match(self):
+        client, calls = self.make_client()
+        adapter, _, _ = self.make_adapter(client)
+        result = adapter.handle(playing("MakeItToTheMorning", "PARTYNEXTDOOR"))
+        self.assertEqual(result, "ok: music note")
+        self.assertEqual(calls["search"], ["MakeItToTheMorning PARTYNEXTDOOR"])
+        self.assertEqual(calls["music"][0][1], "")
+        self.assertEqual(calls["text"], [])
+        self.assertEqual(adapter._last_note_id, "music-1")
+        self.assertEqual(adapter.hide(), "note deleted")
+        self.assertEqual(calls["delete"], ["music-1"])
+
+    def test_weak_match_falls_back_to_text(self):
+        client, calls = self.make_client(tracks=[fake_track("Totally Different", "Someone Else")])
+        adapter, _, _ = self.make_adapter(client)
+        self.assertEqual(adapter.handle(playing("MakeItToTheMorning", "PARTYNEXTDOOR")), "ok")
+        self.assertEqual(calls["music"], [])
+        self.assertEqual(len(calls["text"]), 1)
+
+    def test_same_title_wrong_artist_rejected(self):
+        client, calls = self.make_client(tracks=[fake_track("Heat Waves", "Cover Band")])
+        adapter, _, _ = self.make_adapter(client)
+        self.assertEqual(adapter.handle(playing("Heat Waves", "Glass Animals")), "ok")
+        self.assertEqual(calls["music"], [])
+        self.assertEqual(len(calls["text"]), 1)
+
+    def test_search_error_falls_back_to_text(self):
+        client, calls = self.make_client(search_error=RuntimeError("boom"))
+        adapter, _, _ = self.make_adapter(client)
+        self.assertEqual(adapter.handle(playing()), "ok")
+        self.assertEqual(len(calls["text"]), 1)
+
+    def test_music_create_error_falls_back_to_text(self):
+        client, calls = self.make_client(
+            tracks=[fake_track("Song", "Artist")], music_error=RuntimeError("boom"))
+        adapter, _, _ = self.make_adapter(client)
+        self.assertEqual(adapter.handle(playing()), "ok")
+        self.assertEqual(len(calls["music"]), 1)
+        self.assertEqual(len(calls["text"]), 1)
+
+    def test_toggle_off_never_searches(self):
+        client, calls = self.make_client()
+        adapter, _, _ = self.make_adapter(client, music_notes=False)
+        self.assertEqual(adapter.handle(playing()), "ok")
+        self.assertEqual(calls["search"], [])
+        self.assertEqual(len(calls["text"]), 1)
+
+    def test_env_toggle_off(self):
+        with patch.dict(os.environ, {"ARZXSH_IG_MUSIC_NOTES": "0"}):
+            self.assertFalse(InstagramAdapter(dry_run=True).music_notes)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ARZXSH_IG_MUSIC_NOTES", None)
+            self.assertTrue(InstagramAdapter(dry_run=True).music_notes)
+
+    def test_cache_hit_skips_search_across_adapters(self):
+        client, calls = self.make_client()
+        adapter, clock, directory = self.make_adapter(client)
+        adapter.handle(playing("MakeItToTheMorning", "PARTYNEXTDOOR"))
+        cache_path = os.path.join(directory, "ig-music-cache.json")
+        self.assertTrue(os.path.isfile(cache_path))
+        self.assertEqual(oct(os.stat(cache_path).st_mode)[-3:], "600")
+        client2, calls2 = self.make_client()
+        adapter2 = InstagramAdapter(
+            session_file=os.path.join(directory, "ig-session.json"), dry_run=False,
+            min_interval=180, clock=lambda: clock[0])
+        adapter2._client = client2
+        self.assertEqual(
+            adapter2.handle(playing("MakeItToTheMorning", "PARTYNEXTDOOR")), "ok: music note")
+        self.assertEqual(calls2["search"], [])
+        self.assertEqual(len(calls2["music"]), 1)
+
+    def test_normalize_and_best_match(self):
+        self.assertEqual(normalize("Song! (Official Video)"), "song")
+        self.assertEqual(normalize("Café del Mar"), "cafe del mar")
+        tracks = [fake_track("Song", "Wrong Artist"), fake_track("Song", "Right Artist")]
+        self.assertIs(best_match("song", "right artist", tracks), tracks[1])
+        self.assertIsNone(best_match("song", "nobody", tracks))
+
+    def test_dedupe_and_interval_unchanged_for_music(self):
+        client, calls = self.make_client()
+        adapter, clock, _ = self.make_adapter(client)
+        adapter.handle(playing("MakeItToTheMorning", "PARTYNEXTDOOR"))
+        self.assertEqual(adapter.handle(playing("MakeItToTheMorning", "PARTYNEXTDOOR")), "duplicate")
+        self.assertIn("queued", adapter.handle(playing("Other", "Artist")))
+        self.assertEqual(len(calls["music"]), 1)
 
 
 class LastFmResponseTests(unittest.TestCase):

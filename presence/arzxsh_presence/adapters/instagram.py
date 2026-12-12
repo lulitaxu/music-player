@@ -1,14 +1,27 @@
 from __future__ import annotations
 
+import difflib
+import json
 import os
+import re
 import threading
 import time
+import unicodedata
 
 from .base import Adapter
 
 NOTE_LIMIT = 60
 DEFAULT_MIN_INTERVAL = 180
 AUTH_ERROR_MARKERS = ("login", "challenge", "unauthorized", "auth", "checkpoint", "session")
+CACHE_LIMIT = 500
+TITLE_MATCH_FLOOR = 0.72
+ARTIST_MATCH_FLOOR = 0.55
+_BRACKETED = re.compile(r"[\(\[\{][^\)\]\}]*[\)\]\}]")
+_FEATURING = re.compile(r"\b(feat|ft|featuring|with)\b.*$")
+_SUFFIX = re.compile(
+    r"\b(official|audio|video|lyric|lyrics|visualizer|remaster(ed)?|sped up|slowed|"
+    r"reverb|extended|radio edit|single version|album version)\b.*$"
+)
 
 
 def format_note(title, artist):
@@ -18,11 +31,87 @@ def format_note(title, artist):
     return text[: NOTE_LIMIT - 1].rstrip() + "\u2026"
 
 
+def normalize(text):
+    folded = unicodedata.normalize("NFKD", str(text or ""))
+    folded = "".join(ch for ch in folded if not unicodedata.combining(ch)).casefold()
+    folded = _BRACKETED.sub(" ", folded)
+    folded = _FEATURING.sub(" ", folded)
+    folded = _SUFFIX.sub(" ", folded)
+    folded = re.sub(r"[^a-z0-9]+", " ", folded)
+    return " ".join(folded.split())
+
+
+def _similarity(left, right):
+    a, b = normalize(left), normalize(right)
+    if not a or not b:
+        return 0.0
+    if a == b or a.replace(" ", "") == b.replace(" ", ""):
+        return 1.0
+    ratio = difflib.SequenceMatcher(None, a, b).ratio()
+    spaceless = difflib.SequenceMatcher(None, a.replace(" ", ""), b.replace(" ", "")).ratio()
+    tokens_a, tokens_b = set(a.split()), set(b.split())
+    overlap = len(tokens_a & tokens_b) / max(1, min(len(tokens_a), len(tokens_b)))
+    return max(ratio, spaceless, overlap if overlap == 1.0 else 0.0)
+
+
+def _track_field(track, *names):
+    for name in names:
+        value = track.get(name) if isinstance(track, dict) else getattr(track, name, None)
+        if value:
+            return value
+    return ""
+
+
+def track_title(track):
+    return str(_track_field(track, "title", "name"))
+
+
+def track_artist(track):
+    return str(_track_field(track, "display_artist", "artist", "subtitle"))
+
+
+def match_score(title, artist, track):
+    title_sim = _similarity(title, track_title(track))
+    if title_sim < TITLE_MATCH_FLOOR:
+        return None
+    if artist:
+        artist_sim = _similarity(artist, track_artist(track))
+        if artist_sim < ARTIST_MATCH_FLOOR:
+            return None
+    else:
+        artist_sim = 0.0
+    return title_sim * 2 + artist_sim
+
+
+def best_match(title, artist, tracks):
+    scored = []
+    for track in tracks or []:
+        score = match_score(title, artist, track)
+        if score is not None:
+            scored.append((score, track))
+    if not scored:
+        return None
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return scored[0][1]
+
+
+def cacheable_track(track):
+    highlights = _track_field(track, "highlight_start_times_in_ms") or []
+    return {
+        "id": str(_track_field(track, "id")),
+        "audio_asset_id": _track_field(track, "audio_asset_id"),
+        "audio_cluster_id": _track_field(track, "audio_cluster_id"),
+        "title": track_title(track),
+        "display_artist": track_artist(track),
+        "highlight_start_times_in_ms": [int(v) for v in highlights if str(v).isdigit()][:5],
+    }
+
+
 class InstagramAdapter(Adapter):
     name = "instagram"
 
     def __init__(self, session_file=None, dry_run=True, min_interval=DEFAULT_MIN_INTERVAL,
-                 audience=None, clock=time.time):
+                 audience=None, clock=time.time, music_notes=None, cache_file=None):
         self.session_file = session_file or os.environ.get("ARZXSH_IG_SESSION_FILE", "")
         self.dry_run = dry_run
         try:
@@ -34,6 +123,16 @@ class InstagramAdapter(Adapter):
         self.min_interval = max(60, parsed_interval)
         raw_audience = audience or os.environ.get("ARZXSH_IG_AUDIENCE", "followers")
         self.audience = raw_audience if raw_audience in ("followers", "close_friends") else "followers"
+        if music_notes is None:
+            music_notes = os.environ.get("ARZXSH_IG_MUSIC_NOTES", "1") != "0"
+        self.music_notes = bool(music_notes)
+        if cache_file is None:
+            cache_file = os.environ.get("ARZXSH_IG_MUSIC_CACHE", "")
+            if not cache_file and self.session_file:
+                cache_file = os.path.join(
+                    os.path.dirname(os.path.abspath(self.session_file)), "ig-music-cache.json")
+        self.cache_file = cache_file
+        self._music_cache = None
         self.clock = clock
         self.enabled = bool(self.session_file) or dry_run
         self.disabled_reason = "" if self.enabled else "no session file configured and dry-run is off"
@@ -62,11 +161,64 @@ class InstagramAdapter(Adapter):
         self._client = client
         return client
 
+    def _cache_key(self, event):
+        return f"{normalize(event.title)}|{normalize(event.artist)}"
+
+    def _load_cache(self):
+        if self._music_cache is not None:
+            return self._music_cache
+        self._music_cache = {}
+        if self.cache_file and os.path.isfile(self.cache_file):
+            try:
+                with open(self.cache_file, encoding="utf-8") as handle:
+                    data = json.load(handle)
+                if isinstance(data, dict):
+                    for key, value in list(data.items())[:CACHE_LIMIT]:
+                        if isinstance(key, str) and (value is None or isinstance(value, dict)):
+                            self._music_cache[key] = value
+            except (OSError, ValueError):
+                self._music_cache = {}
+        return self._music_cache
+
+    def _save_cache(self):
+        if not self.cache_file:
+            return
+        try:
+            directory = os.path.dirname(os.path.abspath(self.cache_file))
+            os.makedirs(directory, exist_ok=True)
+            tmp = self.cache_file + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump(self._music_cache, handle)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, self.cache_file)
+        except OSError:
+            pass
+
+    def _find_music_track(self, client, event):
+        cache = self._load_cache()
+        key = self._cache_key(event)
+        if key in cache:
+            return cache[key]
+        tracks = client.search_music(f"{event.title} {event.artist}".strip())
+        match = best_match(event.title, event.artist, tracks)
+        cached = cacheable_track(match) if match is not None else None
+        if cached is not None and not (cached["audio_asset_id"] or cached["id"]):
+            cached = None
+        if cached is not None and not cached["audio_cluster_id"]:
+            cached = None
+        cache[key] = cached
+        while len(cache) > CACHE_LIMIT:
+            cache.pop(next(iter(cache)))
+        self._save_cache()
+        return cached
+
     def _post(self, event):
         note = format_note(event.title, event.artist)
         if self.dry_run:
             self._last_posted_at = self.clock()
             self._last_track_key = event.track_key
+            if self.music_notes:
+                return f"dry-run: would post music note for {event.title} - {event.artist} (text fallback {note!r})"
             return f"dry-run: would post note {note!r}"
         if not self.session_file:
             return self._disable("no session file configured")
@@ -75,7 +227,7 @@ class InstagramAdapter(Adapter):
         try:
             client = self._load_client()
         except ImportError:
-            return self._disable("instagrapi is not installed; pip install instagrapi")
+            return self._disable("instagrapi is not installed; pip install 'instagrapi>=3.2.13'")
         except Exception as exc:
             return self._disable(f"session could not be loaded ({type(exc).__name__}); re-run setup")
         audience_name = getattr(event, "ig_audience", "") or self.audience
@@ -90,7 +242,21 @@ class InstagramAdapter(Adapter):
                 )
             except Exception:
                 audience = 1 if audience_name == "close_friends" else 0
-            created = client.create_note(note, audience=audience)
+            created = None
+            posted_music = False
+            if self.music_notes and hasattr(client, "search_music") and hasattr(client, "create_music_note"):
+                try:
+                    track = self._find_music_track(client, event)
+                    if track is not None:
+                        created = client.create_music_note(track, text="", audience=audience)
+                        posted_music = True
+                except Exception as exc:
+                    if any(marker in type(exc).__name__.lower() for marker in AUTH_ERROR_MARKERS):
+                        raise
+                    created = None
+                    posted_music = False
+            if created is None:
+                created = client.create_note(note, audience=audience)
             if isinstance(created, dict):
                 self._last_note_id = created.get("id")
             else:
@@ -107,7 +273,7 @@ class InstagramAdapter(Adapter):
             return f"instagram error: {type(exc).__name__}; queued for retry"
         self._last_posted_at = self.clock()
         self._last_track_key = event.track_key
-        return "ok"
+        return "ok: music note" if posted_music else "ok"
 
     def handle(self, event):
         with self._lock:
@@ -142,7 +308,6 @@ class InstagramAdapter(Adapter):
                 return None
             self._pending = None
             return self._post(event)
-
 
     def hide(self):
         with self._lock:
