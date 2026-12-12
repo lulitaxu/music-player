@@ -57,6 +57,11 @@
     <content_attribute id="social-contacts">none</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.6.33" date="2026-12-12">
+      <description>
+        <p>Listening presence: optionally share what is playing to Discord and as an Instagram music note through the open-source presence bridge, with hide controls and a private session. Playback fixes: covers never show the previous track, and a song that fails to load retries once before giving up.</p>
+      </description>
+    </release>
     <release version="0.6.31" date="2026-12-11">
       <description>
         <p>Lyrics in any script can now be shown in Latin-letter spelling with the ABC button on the lyrics screen: same words, easier to sing along. More synced-lyrics sources, so more songs show timed lyrics, and cover art loads at higher resolution.</p>
