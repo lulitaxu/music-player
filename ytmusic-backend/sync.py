@@ -111,7 +111,11 @@ def _write_private(path, data):
         os.chmod(folder, 0o700)
     except OSError:
         pass
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # O_NOFOLLOW: a pre-planted symlink at the secret path must
+    # fail the write, never truncate the link target with key
+    # material (audit 2026-12-12).
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+                 | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
         os.write(fd, json.dumps(data).encode())
     finally:
@@ -132,7 +136,23 @@ def _read_json(path):
 
 class Config:
     def __init__(self, url="", anon_key=""):
-        self.url = (url or "").rstrip("/")
+        # Session tokens ride to this origin (audit 2026-12-12):
+        # https anywhere, plain http only to loopback (local
+        # Supabase dev). Anything else disables sync instead of
+        # sending refresh tokens over cleartext.
+        from urllib.parse import urlsplit
+
+        raw = (url or "").strip().rstrip("/")
+        try:
+            parts = urlsplit(raw)
+            host = (parts.hostname or "").lower()
+            ok = bool(host) and not parts.username and not parts.password \
+                and (parts.scheme == "https" or (
+                    parts.scheme == "http"
+                    and host in ("127.0.0.1", "localhost", "::1")))
+        except ValueError:
+            ok = False
+        self.url = raw if ok else ""
         self.anon_key = anon_key or ""
 
     @property
@@ -243,7 +263,8 @@ class SupabaseClient:
 
     def finish_auth(self, code, state):
         if not self._pkce or not state or not hmac.compare_digest(
-                state, self._pkce.get("state") or ""):
+                str(state).encode("utf-8", "surrogateescape"),
+                (self._pkce.get("state") or "").encode()):
             raise SyncError("That sign-in link is no longer valid. Start sign-in again.")
         verifier = self._pkce["verifier"]
         self._pkce = {}

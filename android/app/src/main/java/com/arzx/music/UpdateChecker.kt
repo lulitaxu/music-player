@@ -153,6 +153,22 @@ object UpdateChecker {
         else "${t.javaClass.simpleName} · $msg"
     }
 
+    /** Reads at most [cap] bytes; more is an error, never an OOM
+     *  (audit 2026-12-12). */
+    private fun readCapped(input: java.io.InputStream, cap: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > cap) throw UpdateCheckException("update metadata too large")
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     /** GET [url] as text, or throw [UpdateCheckException] with
      *  the real reason (status + server message, or the IO
      *  exception's class/message). */
@@ -162,13 +178,18 @@ object UpdateChecker {
             val code = conn.responseCode
             if (code !in 200..299) {
                 val errBody = try {
-                    conn.errorStream?.use { it.readBytes().toString(Charsets.UTF_8) }
+                    conn.errorStream?.use { readCapped(it, 64 * 1024).toString(Charsets.UTF_8) }
                 } catch (_: Exception) {
                     null
                 }
                 throw UpdateCheckException(httpDetail(code, errBody))
             }
-            return conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+            // Capped read (audit 2026-12-12): version.json and the
+            // API listing are kilobytes; an unbounded read let a
+            // hostile or broken endpoint OOM the app.
+            return conn.inputStream.use {
+                readCapped(it, 2 * 1024 * 1024).toString(Charsets.UTF_8)
+            }
         } catch (e: UpdateCheckException) {
             throw e
         } catch (e: IOException) {
@@ -307,7 +328,7 @@ object UpdateChecker {
             val code = conn.responseCode
             if (code != 200 && code != 206) {
                 val errBody = try {
-                    conn.errorStream?.use { it.readBytes().toString(Charsets.UTF_8) }
+                    conn.errorStream?.use { readCapped(it, 64 * 1024).toString(Charsets.UTF_8) }
                 } catch (_: Exception) {
                     null
                 }
@@ -436,7 +457,7 @@ object UpdateChecker {
                 val code = conn.responseCode
                 if (code !in 200..299) {
                     val errBody = try {
-                        conn.errorStream?.use { it.readBytes().toString(Charsets.UTF_8) }
+                        conn.errorStream?.use { readCapped(it, 64 * 1024).toString(Charsets.UTF_8) }
                     } catch (_: Exception) {
                         null
                     }
@@ -453,6 +474,13 @@ object UpdateChecker {
                             if (n < 0) break
                             out.write(buf, 0, n)
                             read += n
+                            // Hard ceiling (audit 2026-12-12): a
+                            // runaway or substituted asset must not
+                            // fill the phone before the checksum
+                            // gate gets its say.
+                            if (read > 512L * 1024 * 1024) {
+                                throw UpdateCheckException("update download too large")
+                            }
                             if (total > 0) {
                                 val pct = (read * 100 / total).toInt().coerceIn(0, 99)
                                 if (pct != lastPct) {

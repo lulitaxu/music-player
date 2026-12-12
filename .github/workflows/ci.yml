@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
 
+# Least privilege (audit 2026-12-12): these jobs only read the
+# repo and upload build artifacts.
+permissions:
+  contents: read
+
 jobs:
   android-build:
     runs-on: ubuntu-latest
@@ -25,7 +30,12 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # Signing material only on push to main (audit 2026-12-12):
+      # a pull-request build executes the PR's build scripts, so
+      # the release keystore and its passwords must never be in
+      # that job's environment. PR builds stay unsigned.
       - name: Restore signing keystore
+        if: github.event_name == 'push'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}

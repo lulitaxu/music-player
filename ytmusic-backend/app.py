@@ -123,7 +123,7 @@ _CSP = (
 )
 # Coarse budget for the routes that shell out to yt-dlp / upstream
 # fetches: generous for one interactive user, useless for a loop.
-_EXPENSIVE_PREFIXES = ("/search", "/stream", "/download",
+_EXPENSIVE_PREFIXES = ("/search", "/suggest", "/charts", "/stream", "/download",
                        "/radio", "/artist", "/album", "/playlist", "/lyrics", "/song",
                        "/analyze", "/ai")
 _RATE_LIMIT = 120  # requests per minute across the expensive routes
@@ -172,7 +172,8 @@ async def _guard(request: Request, call_next):
         or (request.url.path.startswith("/sync/")
             and request.url.path != "/sync/auth/callback")
     if needs_token and not hmac.compare_digest(
-            request.headers.get("x-arzxsh-token", ""), _API_TOKEN):
+            request.headers.get("x-arzxsh-token", "").encode("utf-8", "surrogateescape"),
+            _API_TOKEN.encode("utf-8", "surrogateescape")):
         return JSONResponse({"detail": "missing or bad token"}, status_code=403)
     response = await call_next(request)
     response.headers.setdefault("x-content-type-options", "nosniff")
@@ -284,11 +285,20 @@ def tracks(items) -> list[dict]:
 
 # --- endpoints ------------------------------------------------------------------
 @app.get("/health")
-def health():
+def health(request: Request):
     # The identity fields let clients (the CLI) verify the service on
     # the fixed loopback port really is this backend before trusting
-    # it with catalog/download traffic (port-squat check).
-    return {"ok": True, "app": "arzxsh-ytm", "version": "0.1.0"}
+    # it with catalog/download traffic (port-squat check). Identity
+    # alone is spoofable by any local process squatting the port, so
+    # a client that knows the per-run token sends a random nonce and
+    # verifies the HMAC proof below before it ever sends the token
+    # itself (audit 2026-12-12).
+    out = {"ok": True, "app": "arzxsh-ytm", "version": "0.1.0"}
+    nonce = request.headers.get("x-arzxsh-nonce", "")
+    if nonce and len(nonce) <= 128:
+        out["proof"] = hmac.new(
+            _API_TOKEN.encode(), nonce.encode(), hashlib.sha256).hexdigest()
+    return out
 
 
 @app.get("/ui-config")
@@ -326,7 +336,15 @@ def _presence_target(raw_bridge: str, path: str) -> str | None:
             addr = ipaddress.ip_address(host)
         except ValueError:
             return None
-        if addr.is_link_local or not (addr.is_loopback or addr.is_private):
+        # Explicit ranges only (audit 2026-12-12): is_private also
+        # covers reserved/benchmarking/unspecified space
+        # (240.0.0.0/4, 198.18.0.0/15, 0.0.0.0) that is never a
+        # bridge on the user's LAN.
+        allowed = addr.is_loopback or any(
+            addr in ipaddress.ip_network(net) for net in (
+                "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                "fc00::/7"))
+        if not allowed:
             return None
     netloc = f"[{host}]" if ":" in host else host
     if port:
@@ -643,6 +661,7 @@ def song(video_id: str):
             "quiet": True,
             "no_warnings": True,
             "skip_download": True,
+            "noplaylist": True,
         }
         if os.environ.get("YTM_DL_NO_VERIFY") == "1":
             opts["nocheckcertificate"] = True
@@ -683,6 +702,7 @@ def _resolve_stream(video_id: str) -> dict:
         "no_warnings": True,
         "format": "bestaudio[ext=m4a]/bestaudio/best",
         "skip_download": True,
+        "noplaylist": True,
     }
     # Only for TLS-intercepted dev sandboxes (MITM proxy with a private
     # CA that yt-dlp's bundled store rejects). Never set in production.
@@ -762,10 +782,23 @@ def audio(video_id: str, request: Request):
             upstream.close()
             raise HTTPException(502, f"audio fetch returned {upstream.status_code}")
     passthrough = {}
-    for name in ("content-type", "content-length", "content-range", "accept-ranges"):
+    for name in ("content-length", "content-range", "accept-ranges"):
         value = upstream.headers.get(name)
         if value:
             passthrough[name] = value
+    # Never relay the upstream Content-Type verbatim (audit
+    # 2026-12-12): this response is same-origin with the player,
+    # so a compromised or redirected upstream answering text/html
+    # would run script in the player origin and could read the
+    # per-run token from /ui-config. Audio types pass; anything
+    # else is served as inert bytes.
+    upstream_type = (upstream.headers.get("content-type") or "") \
+        .split(";", 1)[0].strip().lower()
+    if upstream_type.startswith("audio/") or upstream_type in (
+            "video/mp4", "application/octet-stream"):
+        passthrough["content-type"] = upstream_type
+    else:
+        passthrough["content-type"] = "application/octet-stream"
 
     def body():
         # Total byte budget (audit 2026-11-11): the upstream read
@@ -1714,6 +1747,9 @@ def download(video_id: str, title: str = "", artist: str = ""):
     on any connection hiccup. The filename is sanitized, the write
     never leaves the downloads dir, and a repeat call for an
     existing file returns the existing local track."""
+    if not _valid_video_id(video_id):
+        raise HTTPException(404, "video not found")
+
     def clean(s: str) -> str:
         s = re.sub(r"[^\w\s.-]+", "", s or "", flags=re.UNICODE).strip()
         return re.sub(r"\s+", " ", s)[:80]
@@ -1735,6 +1771,7 @@ def download(video_id: str, title: str = "", artist: str = ""):
         "retries": 3,
         "fragment_retries": 3,
         "continuedl": True,
+        "noplaylist": True,
     }
     # Same dev-sandbox-only escape hatch as _resolve_stream: TLS-
     # intercepted environments only, NEVER production — it disables
@@ -1753,7 +1790,8 @@ def download(video_id: str, title: str = "", artist: str = ""):
         for part in _DOWNLOADS_DIR.glob(f"{name}.*.part"):
             part.unlink(missing_ok=True)
         raise HTTPException(502, f"download failed: {e.__class__.__name__}")
-    if not dest.is_file():
+    if not dest.is_file() \
+            or not dest.resolve().is_relative_to(_DOWNLOADS_DIR.resolve()):
         raise HTTPException(502, "download produced no file")
     # YTM audio arrives untagged; write the known title/artist into
     # the file so every later scan shows real metadata, not the
@@ -1868,12 +1906,13 @@ def _analysis_audio_path(source: str, tid: str) -> "Path | None":
         "outtmpl": str(_ANALYSIS_AUDIO_DIR / f"{tid}.%(ext)s"),
         "retries": 3,
         "fragment_retries": 3,
+        "noplaylist": True,
     }
     if os.environ.get("YTM_DL_NO_VERIFY") == "1":
         opts["nocheckcertificate"] = True
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
-            ydl.download([f"https://music.youtube.com/watch?v={tid}"])
+            ydl.download([f"https://music.youtube.com/watch?v={quote(tid)}"])
     except Exception:
         return None
     for existing in _ANALYSIS_AUDIO_DIR.iterdir():
@@ -2020,6 +2059,12 @@ def analyze(source: str = "ytmusic", id: str = ""):
         raise HTTPException(400, "bad track id")
     if source not in ("ytmusic", "local"):
         raise HTTPException(400, "bad source")
+    # A catalog id becomes a yt-dlp URL and an output-template
+    # filename (audit 2026-12-12): without the strict video-id
+    # shape, "&list=..." turned one analyze call into a whole
+    # playlist download and "%(title)s" into template expansion.
+    if source == "ytmusic" and not _valid_video_id(id):
+        raise HTTPException(400, "bad track id")
     key = f"{source}_{id}"
     with _analysis_lock:
         store_map = _analysis_load()

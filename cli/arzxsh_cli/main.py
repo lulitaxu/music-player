@@ -14,6 +14,8 @@ and left running: it is the shared server for the web player too.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import os
 import re
 import secrets
@@ -60,20 +62,45 @@ def _health_probe() -> tuple[dict | None, bool]:
     """(health JSON, did anything answer). Identity matters
     (audit 2026-11-11): any local service can squat the fixed port
     and answer 200, so 'alive' means 'identifies as arzxsh-ytm',
-    and a foreign responder is reported, never trusted."""
+    and a foreign responder is reported, never trusted. Identity
+    is spoofable, so when a token is known the probe also carries
+    a nonce and the responder must prove token knowledge by HMAC
+    (audit 2026-12-12) — the token itself is never sent to an
+    unverified responder."""
+    nonce = secrets.token_urlsafe(24)
     try:
-        r = httpx.get(f"{BASE}/health", timeout=2.0, trust_env=False)
+        r = httpx.get(f"{BASE}/health", timeout=2.0, trust_env=False,
+                      headers={"X-Arzxsh-Nonce": nonce})
     except Exception:
         return None, False
     try:
-        return r.json(), True
+        payload = r.json()
     except Exception:
         return None, True
+    if isinstance(payload, dict):
+        payload["_nonce"] = nonce
+    return payload, True
+
+
+def _identity_ok(payload) -> bool:
+    return bool(payload and payload.get("app") == "arzxsh-ytm")
+
+
+def _proof_ok(payload) -> bool:
+    token = load_api_token()
+    if not token:
+        return True
+    if not _identity_ok(payload):
+        return False
+    expected = hmac.new(token.encode(),
+                        str(payload.get("_nonce") or "").encode(),
+                        hashlib.sha256).hexdigest()
+    return hmac.compare_digest(str(payload.get("proof") or ""), expected)
 
 
 def backend_alive() -> bool:
     payload, _ = _health_probe()
-    return bool(payload and payload.get("app") == "arzxsh-ytm")
+    return _identity_ok(payload) and _proof_ok(payload)
 
 
 def _write_api_token() -> str:
@@ -87,25 +114,23 @@ def _write_api_token() -> str:
         os.chmod(tf.parent, 0o700)
     except OSError:
         pass
-    fd = os.open(tf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(tf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+                 | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with os.fdopen(fd, "w") as fh:
         fh.write(token)
     return token
 
 
 def _token_accepted() -> bool:
-    """Probe a token-gated route with the token our client will
-    actually send. Only a 403 proves a mismatch; anything else
-    (200, a slow or busy backend, a transient error) is not a
-    reason to restart anything."""
-    token = load_api_token()
-    headers = {"X-Arzxsh-Token": token} if token else None
-    try:
-        r = httpx.get(f"{BASE}/local", timeout=3.0, trust_env=False,
-                      headers=headers)
-    except Exception:
+    """Does the running backend know the token our client will
+    send? Proven by the /health HMAC (audit 2026-12-12), never by
+    sending the token to a responder that has not proven itself:
+    a port squatter faking the identity field used to receive
+    the real token from this probe."""
+    payload, answered = _health_probe()
+    if not answered:
         return True
-    return r.status_code != 403
+    return _proof_ok(payload)
 
 
 def _kill_stale_backends() -> None:
@@ -138,8 +163,9 @@ def _kill_stale_backends() -> None:
 
 
 def ensure_backend() -> bool:
-    if backend_alive():
-        if _token_accepted():
+    payload, _ = _health_probe()
+    if _identity_ok(payload):
+        if _proof_ok(payload):
             return True
         # Identifies as our backend but rejects our token: an
         # earlier launch rewrote the shared token file after this

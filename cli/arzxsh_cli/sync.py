@@ -91,6 +91,21 @@ def get_config() -> tuple[str, str] | None:
     key = os.environ.get("ARZXSH_SUPABASE_ANON_KEY", "").strip()
     if not url or not key:
         return None
+    # Same rule as the backend (audit 2026-12-12): session tokens
+    # go to this origin, so https anywhere, http loopback only.
+    import urllib.parse
+
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = (parts.hostname or "").lower()
+        ok = bool(host) and not parts.username and not parts.password \
+            and (parts.scheme == "https" or (
+                parts.scheme == "http"
+                and host in ("127.0.0.1", "localhost", "::1")))
+    except ValueError:
+        ok = False
+    if not ok:
+        return None
     return url, key
 
 

@@ -32,8 +32,25 @@ class GeminiError(Exception):
 def model_url(environ=None):
     env = os.environ if environ is None else environ
     override = str(env.get(ENV_MODEL_URL) or "").strip()
-    if override.startswith("https://") or override.startswith("http://127.0.0.1"):
-        return override
+    if override:
+        # Parse, never prefix-match (audit 2026-12-12):
+        # "http://127.0.0.1.evil.example" passed the old
+        # startswith check and would have received the API key
+        # over cleartext. Plain http is loopback-only; https is
+        # the operator's chosen proxy.
+        from urllib.parse import urlsplit
+
+        try:
+            parts = urlsplit(override)
+        except ValueError:
+            parts = None
+        if parts is not None and not parts.username and not parts.password:
+            host = (parts.hostname or "").lower()
+            if parts.scheme == "https" and host:
+                return override
+            if parts.scheme == "http" and host in (
+                    "127.0.0.1", "localhost", "::1"):
+                return override
     return MODEL_URL
 
 

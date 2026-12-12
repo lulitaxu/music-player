@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -88,11 +90,32 @@ def data_dir() -> Path:
 
 
 def healthy() -> bool:
+    # Identity alone is spoofable by a local process squatting the
+    # fixed port, and loading its page would hand it this origin's
+    # localStorage (presence token included). When a token file
+    # exists, the responder must prove it knows that token by
+    # HMAC over a fresh nonce before the WebView loads it (audit
+    # 2026-12-12). No token file yet (first run) falls back to
+    # identity only; start_backend writes one immediately after.
     try:
-        with urllib.request.urlopen(BASE + "/health", timeout=1) as r:
-            return json.loads(r.read()).get("app") == "arzxsh-ytm"
+        token = (data_dir() / "api-token").read_text().strip()
+    except OSError:
+        token = ""
+    nonce = secrets.token_urlsafe(24)
+    req = urllib.request.Request(
+        BASE + "/health", headers={"X-Arzxsh-Nonce": nonce})
+    try:
+        with urllib.request.urlopen(req, timeout=1) as r:
+            data = json.loads(r.read())
     except Exception:
         return False
+    if data.get("app") != "arzxsh-ytm":
+        return False
+    if not token:
+        return True
+    expected = hmac.new(token.encode(), nonce.encode(),
+                        hashlib.sha256).hexdigest()
+    return hmac.compare_digest(str(data.get("proof") or ""), expected)
 
 
 class App(Gtk.Application):
@@ -106,7 +129,8 @@ class App(Gtk.Application):
     def start_backend(self):
         token = secrets.token_hex(16)
         token_path = data_dir() / "api-token"
-        fd = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(token)
         env = dict(os.environ, ARZXSH_API_TOKEN=token)

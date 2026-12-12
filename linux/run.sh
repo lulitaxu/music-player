@@ -24,6 +24,8 @@ TOKEN_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/arzxsh"
 mkdir -p "$TOKEN_DIR"
 chmod 700 "$TOKEN_DIR"
 ARZXSH_API_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+# Never write the token through a pre-planted symlink (audit 2026-12-12).
+[ -L "$TOKEN_DIR/api-token" ] && rm -f "$TOKEN_DIR/api-token"
 (umask 077 && printf '%s' "$ARZXSH_API_TOKEN" > "$TOKEN_DIR/api-token")
 export ARZXSH_API_TOKEN
 

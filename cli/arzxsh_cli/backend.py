@@ -4,7 +4,10 @@ stream resolution, local library and downloads all live in the
 backend, so every client stays in sync."""
 from __future__ import annotations
 
-from urllib.parse import quote
+import hashlib
+import hmac
+import secrets
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -27,13 +30,20 @@ class Backend:
         # never be routed through an HTTP(S) proxy from the env.
         # The per-run token (when the launcher configured one) rides
         # on every call as a default header.
-        token = load_api_token()
-        headers = {"X-Arzxsh-Token": token} if token else None
+        self._token = load_api_token()
+        headers = {"X-Arzxsh-Token": self._token} if self._token else None
         self._client = httpx.AsyncClient(base_url=self.base, timeout=30.0,
                                          trust_env=False, headers=headers)
+        # Artwork lives on catalog CDNs, not the backend. A client
+        # with NO default headers fetches it (audit 2026-12-12):
+        # httpx merges default headers into absolute-URL requests
+        # too, so the per-run token was being sent to every
+        # artwork host in track metadata.
+        self._art_client = httpx.AsyncClient(timeout=20.0, trust_env=False)
 
     async def close(self):
         await self._client.aclose()
+        await self._art_client.aclose()
 
     async def _get(self, path: str, **params):
         r = await self._client.get(path, params=params or None)
@@ -42,14 +52,26 @@ class Backend:
 
     async def health(self) -> bool:
         """True only if the responder identifies as the arzxsh
-        backend (audit 2026-11-11): any service can answer 200 on
-        the fixed port, so the identity field is what is trusted,
-        not the status code alone."""
+        backend (audit 2026-11-11) and, when this client knows
+        the per-run token, proves it knows it too (audit
+        2026-12-12): identity alone is spoofable by a local
+        process squatting the fixed port, and the probe itself
+        must never carry the token to an unverified responder."""
         try:
-            r = await self._client.get("/health", timeout=3.0)
+            nonce = secrets.token_urlsafe(24)
+            r = await self._art_client.get(
+                f"{self.base}/health", timeout=3.0,
+                headers={"X-Arzxsh-Nonce": nonce})
             if r.status_code != 200:
                 return False
-            return r.json().get("app") == "arzxsh-ytm"
+            data = r.json()
+            if data.get("app") != "arzxsh-ytm":
+                return False
+            if not self._token:
+                return True
+            expected = hmac.new(self._token.encode(), nonce.encode(),
+                                hashlib.sha256).hexdigest()
+            return hmac.compare_digest(str(data.get("proof") or ""), expected)
         except Exception:
             return False
 
@@ -117,9 +139,11 @@ class Backend:
         art = track_or_artist.get("artwork")
         if not art:
             return None
-        if art.startswith("http"):
+        if art.startswith(("https://", "http://")):
             return art
-        return f"{self.base}{art}"  # local art is a backend path
+        if art.startswith("/"):
+            return f"{self.base}{art}"  # local art is a backend path
+        return None
 
     async def fetch_bytes(self, url: str, max_bytes: int = 10 * 1024 * 1024) -> bytes:
         """Fetch artwork bytes with a hard size cap and an image
@@ -127,7 +151,16 @@ class Backend:
         catalog metadata, so the response is untrusted — stream it,
         abort past the cap, and refuse non-image payloads before
         anything reaches the Pillow decoder."""
-        async with self._client.stream("GET", url, timeout=20.0) as r:
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("artwork URL is not http(s)")
+        # Only the backend itself may receive the token header;
+        # every other host gets the header-free client.
+        base = urlsplit(self.base)
+        client = self._client if (
+            parts.hostname == base.hostname and parts.port == base.port
+        ) else self._art_client
+        async with client.stream("GET", url, timeout=20.0) as r:
             r.raise_for_status()
             ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
             if ctype and not (ctype.startswith("image/")
