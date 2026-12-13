@@ -55,3 +55,6 @@ Every Tier-A quality item is either ✅ or landing in 0.6.1 itself. Tier B is ho
 staged: arzxsh is a personal sideloaded app today, and the store items that remain
 (target API 36, AAB + signing, listing, testing runway) belong to the release phase —
 two of them (dev account, keystore) need Arz personally in the loop.
+
+## Runtime stream check (added 2026-12-14, missed bug)
+- Desktop: play, skip several tracks, crossfade, pause/resume. KDE/PipeWire Audio Volume must show exactly ONE arzxsh output stream. WebKitGTK double-routes Web Audio tapped elements; a diff review cannot catch this, only runtime stream count can.
