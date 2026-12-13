@@ -2291,6 +2291,13 @@ function makeDeck() {
 const decks = [makeDeck(), makeDeck()];
 let activeDeck = decks[0];
 let idleDeck = decks[1];
+function releaseDeck(deck) {
+  deck.el.pause();
+  deck.el.removeAttribute("src");
+  deck.el.load();
+  deck.trackId = null;
+  deck.fading = false;
+}
 let actx = null, analyser = null, masterGain = null, webAudioOk = false;
 
 function ensureWebAudio() {
@@ -2314,8 +2321,12 @@ function ensureWebAudio() {
       d.filter.connect(d.gain);
       d.gain.connect(analyser);
     });
+    decks.forEach((d) => { d.el.volume = 0; });
     webAudioOk = true;
-  } catch { webAudioOk = false; }
+  } catch {
+    webAudioOk = false;
+    decks.forEach((d) => { d.el.volume = Number($("#volume").value) / 100; });
+  }
 }
 function setDeckLevel(deck, v) {
   if (webAudioOk && deck.gain && actx) {
@@ -2375,8 +2386,14 @@ function startAt(idx, fade, tr) {
   player.current = track;
   ensureWebAudio();
   const from = activeDeck;
-  const to = fade ? idleDeck : activeDeck;
+  let to = fade ? idleDeck : activeDeck;
   if (fade) { activeDeck = to; idleDeck = from; }
+  else if (idleDeck.trackId === track.id && idleDeck.el.src && !idleDeck.el.error) {
+    to = idleDeck;
+    activeDeck = to;
+    idleDeck = from;
+    releaseDeck(from);
+  } else if (idleDeck.el.src) releaseDeck(idleDeck);
   const wasPreloaded = to.trackId === track.id && to.el.src && !to.el.error;
   to.trackId = track.id;
   to.generation = (to.generation || 0) + 1;
@@ -2422,8 +2439,7 @@ function startAt(idx, fade, tr) {
     setTimeout(() => {
       if (from === activeDeck || (from.generation || 0) !== fromGeneration
         || from.trackId !== fromTrackId) return;
-      from.el.pause();
-      from.trackId = null;
+      releaseDeck(from);
       setDeckFilter(from, 18000);
     }, F * 1000 + 120);
   } else if (webAudioOk) {
@@ -2474,7 +2490,8 @@ async function advance(auto, fade, tr) {
   stopPlayback();
 }
 function stopPlayback() {
-  decks.forEach((d) => { d.el.pause(); });
+  activeDeck.el.pause();
+  if (idleDeck.el.src) releaseDeck(idleDeck);
   player.playing = false;
   postPresence("stopped", null);
   syncPlayButtons();
