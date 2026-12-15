@@ -1046,15 +1046,21 @@ class MainActivity : Activity() {
     private lateinit var miniNextButton: ImageView
 
     private lateinit var nowPlaying: FrameLayout
-    private lateinit var npBackdrop: ImageView
     private lateinit var npArtwork: ImageView
     private lateinit var npTitle: TextView
     private lateinit var npArtist: TextView
-    private lateinit var npHeart: ImageView
     private lateinit var npSeek: SeekBar
     private lateinit var npElapsed: TextView
     private lateinit var npRemaining: TextView
     private lateinit var npPlayButton: ImageView
+    private lateinit var npContextKindLabel: TextView
+    private lateinit var npContextNameLabel: TextView
+    private lateinit var npHeartBtn: ImageView
+    private lateinit var npShuffleBtn: ImageView
+    private lateinit var npRepeatBtn: ImageView
+    private lateinit var npShuffleDot: View
+    private lateinit var npRepeatDot: View
+    private lateinit var npSleepBtn: ImageView
 
     // 0.6.9 morph state: ONE progress value (0 = collapsed at the
     // mini player, 1 = full Now Playing) drives the panel position,
@@ -1136,15 +1142,7 @@ class MainActivity : Activity() {
      *  or the whole timer when a custom duration is shorter. */
     private var sleepFadeWindowMs = 0L
 
-    private lateinit var npShuffleBtn: ImageView
-    private lateinit var npRepeatBtn: ImageView
-    private lateinit var npShuffleDot: View
-    private lateinit var npRepeatDot: View
-    private lateinit var npDownloadBtn: ImageView
-    private lateinit var npDownloadProgress: ProgressBar
     private lateinit var npSleepLabel: TextView
-    /** Sleep glyph in the v6 controls row (tints accent when armed). */
-    private lateinit var npSleepBtn: ImageView
     private lateinit var npError: TextView
     /** One-shot Now Playing notice (e.g. the Audius fallback line),
      *  shown when the next stream successfully prepares. */
@@ -1364,16 +1362,6 @@ class MainActivity : Activity() {
     // ---- v6: Now Playing lyrics (above-title line + preview card) ----
     private lateinit var npLyricLine: TextView
     private lateinit var npLyricsCard: LinearLayout
-    private lateinit var npLyricsCardCur: TextView
-    private lateinit var npLyricsCardNext: TextView
-
-    // ---- 0.6.17: About-the-artist card on Now Playing ----
-    private lateinit var npAboutCard: LinearLayout
-    /** Artist id the About card shows or is fetching right now. */
-    private var npAboutKey: String? = null
-    /** Session cache of artist pages for the About card, so
-     *  skipping back to a recent artist is instant and free. */
-    private val npAboutCache = HashMap<String, YtmArtistPage>()
     private var npLyrics: LyricsData? = null
     /** Downloads.key() of the track [npLyrics] belongs to. */
     private var npLyricsKey: String? = null
@@ -1383,19 +1371,27 @@ class MainActivity : Activity() {
      *  per surface, cancelled and replaced on the next swap so
      *  two fades never fight over the same view. */
     private var npLyricFadeLine: ValueAnimator? = null
-    private var npLyricFadeCard: ValueAnimator? = null
 
     // ---- v6: "Playing from {context}" for the Now Playing top bar ----
     private var npContextKind = ""
     private var npContextName = ""
-    private lateinit var npContextSmall: TextView
-    private lateinit var npContextBig: TextView
 
     /** Sets the Now Playing "Playing from" context (called by the
      *  screens that own a queue: playlist, album, artist, search…). */
     private fun setPlayContext(kind: String, name: String) {
         npContextKind = kind
         npContextName = name
+        updateNpContext()
+    }
+
+    private fun updateNpContext() {
+        if (!::npContextKindLabel.isInitialized) return
+        val t = current
+        val name = npContextName.ifEmpty { t?.artist ?: "" }
+        npContextKindLabel.text =
+            if (npContextKind.isEmpty()) "PLAYING FROM"
+            else "PLAYING FROM " + npContextKind.uppercase()
+        npContextNameLabel.text = name
     }
 
     // ---- v6: buffering state (mini player + Now Playing) ----
@@ -1437,6 +1433,7 @@ class MainActivity : Activity() {
     /** Radial-glow layer inside Now Playing, above the blurred
      *  backdrop and below the content. */
     private lateinit var npAmbient: View
+    private lateinit var npSheetDim: View
     /** Small in-memory cache: artwork URL -> ambient color. */
     private val ambientCache = HashMap<String, Int>()
 
@@ -1471,7 +1468,13 @@ class MainActivity : Activity() {
     private lateinit var menuOverlay: FrameLayout
     private lateinit var menuPanel: LinearLayout
     private lateinit var menuTitle: TextView
+    private lateinit var menuHeader: LinearLayout
+    private lateinit var menuHeaderArt: ImageView
+    private lateinit var menuHeaderTitle: TextView
+    private lateinit var menuHeaderArtist: TextView
+    private lateinit var menuHeaderContext: TextView
     private lateinit var menuList: LinearLayout
+    private lateinit var menuScroll: ScrollView
 
     // ---- v6.1: content back-stack ----
     /** One entry per content (sub-)screen: a stable [key] (so a
@@ -1918,7 +1921,7 @@ class MainActivity : Activity() {
         val scroll = ScrollView(this)
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(10), dp(22), dp(196))
+            setPadding(dp(20), dp(10), dp(20), dp(196))
         }
         scroll.addView(content, LinearLayout.LayoutParams(-1, -2))
         // Pull-to-refresh (0.6.13): EVERY screen rides this one
@@ -1951,22 +1954,9 @@ class MainActivity : Activity() {
 
         bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            // v6: the chrome sits on solid black (Spotify).
-            // 0.6.9: with glass on, the bar frosts over the real
-            // blurred snapshot of the content behind it
-            // (GlassBlur.kt), tinted with the artwork color; no
-            // sheen, no fake translucency gradient.
-            if (glassOn()) {
-                background = GlassBlurDrawable(
-                    0f, dp(1).toFloat(),
-                    { chromeBlurBmp },
-                    { glassTinted(Color.argb(215, 26, 26, 30)) },
-                    { Color.argb(56, 255, 255, 255) },
-                    highlight = true
-                )
-            } else {
-                setBackgroundColor(Color.BLACK)
-            }
+            setBackgroundColor(Color.TRANSPARENT)
+            clipChildren = false
+            clipToPadding = false
         }
 
         // ---- mini player ----
@@ -1979,26 +1969,26 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = if (glassOn()) GlassBlurDrawable(
-                dp(8).toFloat(), dp(1).toFloat(),
+                dp(26).toFloat(), dp(1).toFloat(),
                 { chromeBlurBmp },
                 { glassTinted(Color.argb(205, 34, 34, 40)) },
                 { Color.argb(72, 255, 255, 255) },
                 highlight = true
-            ) else solidBg(8f, surface2)
-            setPadding(dp(8), dp(8), dp(12), dp(8))
-            elevation = dp(10).toFloat()
+            ) else solidBg(26f, surface2)
+            setPadding(dp(10), dp(10), dp(14), dp(10))
+            elevation = dp(12).toFloat()
             setOnClickListener { if (current != null) showNowPlaying() }
         }
         miniArtwork = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            roundedClip(this, 8)
+            roundedClip(this, 12)
         }
-        mini.addView(miniArtwork, LinearLayout.LayoutParams(dp(42), dp(42)))
+        mini.addView(miniArtwork, LinearLayout.LayoutParams(dp(44), dp(44)))
         val miniText = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(11), 0, dp(6), 0)
         }
-        miniTitle = label("Nothing playing", 14.5f, Color.WHITE, boldTf)
+        miniTitle = label("Nothing playing", 15f, Color.WHITE, semiboldTf)
         miniArtist = label("", 13f, white55)
         miniText.addView(miniTitle)
         miniText.addView(miniArtist)
@@ -2077,10 +2067,10 @@ class MainActivity : Activity() {
             progressBackgroundTintList = ColorStateList.valueOf(Color.argb(50, 255, 255, 255))
         }
         val mpLp = LinearLayout.LayoutParams(-1, dp(3))
-        mpLp.setMargins(dp(10), dp(1), dp(10), 0)
+        mpLp.setMargins(dp(20), dp(2), dp(20), 0)
         miniWrap.addView(miniProgress, mpLp)
         val wrapLp = LinearLayout.LayoutParams(-1, -2)
-        wrapLp.setMargins(dp(8), dp(4), dp(8), 0)
+        wrapLp.setMargins(0, 0, 0, 0)
         bottomBar.addView(miniWrap, wrapLp)
 
         // ---- flat black tab bar (Spotify inspo) ----
@@ -2091,9 +2081,10 @@ class MainActivity : Activity() {
             // 0.6.9: the same blurred snapshot as the bottom bar
             // (aligned by window coordinates, so the two read as
             // one pane), under a slightly lighter tint.
+            elevation = dp(14).toFloat()
             if (glassOn()) {
                 background = GlassBlurDrawable(
-                    0f, dp(1).toFloat(),
+                    dp(32).toFloat(), dp(1).toFloat(),
                     { chromeBlurBmp },
                     { glassTinted(Color.argb(190, 30, 30, 36)) },
                     { Color.argb(48, 255, 255, 255) },
@@ -2104,11 +2095,15 @@ class MainActivity : Activity() {
                 // be flat black whatever the theme, a hard seam
                 // under the tinted body. It now sits on the same
                 // accent-mixed surface family as the cards.
-                setBackgroundColor(surface)
+                background = GradientDrawable().apply {
+                    setColor(surface)
+                    cornerRadius = dp(32).toFloat()
+                    setStroke(dp(1), Color.argb(36, 255, 255, 255))
+                }
             }
             // Breathing room (0.6.15): 2dp top/bottom read as
             // cramped against the 52dp cells.
-            setPadding(dp(4), dp(6), dp(4), dp(6))
+            setPadding(dp(6), dp(6), dp(6), dp(6))
         }
         val tabs = listOf(
             Triple("Home", R.drawable.ic_home, Runnable { showHome() }),
@@ -2125,12 +2120,7 @@ class MainActivity : Activity() {
                 // 0.6.15: tightened from 7/5 — the selected-tab
                 // dot joined the cell, and glyph + label + dot
                 // must fit the 52dp cell without clipping.
-                setPadding(0, dp(4), 0, dp(2))
-                // Instant visible feedback the moment a finger
-                // lands (0.6.10): before this the cell gave no
-                // sign a tap had registered at all, so a swallowed
-                // or slow tap read as "the app ignored me".
-                rippleRect()
+                setPadding(0, dp(5), 0, dp(5))
                 setOnClickListener {
                     // Already sitting on this tab's root: a repeat
                     // tap is a no-op instead of a full rebuild of
@@ -2177,7 +2167,7 @@ class MainActivity : Activity() {
                     shape = GradientDrawable.OVAL
                     setColor(accent)
                 }
-                visibility = View.INVISIBLE
+                visibility = View.GONE
                 isClickable = false
                 isFocusable = false
             }
@@ -2189,9 +2179,11 @@ class MainActivity : Activity() {
             tabDots[name] = dot
         }
         val navLp = LinearLayout.LayoutParams(-1, dp(64))
-        navLp.topMargin = dp(4)
+        navLp.topMargin = dp(8)
         bottomBar.addView(nav, navLp)
-        root.addView(bottomBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        val barLp = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
+        barLp.setMargins(dp(12), 0, dp(12), dp(10))
+        root.addView(bottomBar, barLp)
 
         // Branded refresh chip (0.6.14): parked above the top
         // edge, springs into view while a pull-to-refresh runs.
@@ -2239,7 +2231,7 @@ class MainActivity : Activity() {
         bottomBar.post { fitContentPadding() }
         // 0.6.9 glass: register the blurred chrome surfaces and
         // take the first snapshot once the shell is laid out.
-        chromeBlurViews = if (glassOn()) listOf(bottomBar, mini, nav) else emptyList()
+        chromeBlurViews = if (glassOn()) listOf(mini, nav) else emptyList()
         bottomBar.post { refreshChromeBlur() }
     }
 
@@ -2257,7 +2249,7 @@ class MainActivity : Activity() {
         val target = bottomBar.height + dp(28)
         if (bottomBar.height > 0 && target != lastFitPadding) {
             lastFitPadding = target
-            content.setPadding(dp(22), dp(10), dp(22), target)
+            content.setPadding(dp(20), dp(10), dp(20), target)
         }
     }
 
@@ -2278,10 +2270,10 @@ class MainActivity : Activity() {
         val compact = getPreferences(MODE_PRIVATE)
             .getBoolean("setting_Compact mini-player", false)
         val lp = mini.layoutParams as? LinearLayout.LayoutParams ?: return
-        lp.height = dp(if (compact) 52 else 58)
+        lp.height = dp(if (compact) 56 else 64)
         mini.layoutParams = lp
-        val vPad = if (compact) dp(5) else dp(8)
-        mini.setPadding(dp(8), vPad, dp(12), vPad)
+        val vPad = if (compact) dp(6) else dp(10)
+        mini.setPadding(dp(10), vPad, dp(14), vPad)
     }
 
     /**
@@ -2332,7 +2324,7 @@ class MainActivity : Activity() {
         val changed = activeTab != name
         activeTab = name
         tabViews.forEach { (tabName, views) ->
-            val (_, iv, tv) = views
+            val (box, iv, tv) = views
             // No pill — and since 0.6.11 the ACTIVE tab wears
             // the theme accent (was pure white for every theme):
             // the chrome itself now shows which theme you picked.
@@ -2344,7 +2336,11 @@ class MainActivity : Activity() {
                 // steps up a weight and the dot bead appears —
                 // glyph, label and bead all carry the accent.
                 tv.typeface = semiboldTf
-                tabDots[tabName]?.visibility = View.VISIBLE
+                box.background = GradientDrawable().apply {
+                    setColor(Color.argb(38, 255, 255, 255))
+                    cornerRadius = dp(999).toFloat()
+                }
+                tabDots[tabName]?.visibility = View.GONE
                 // Active-tab pop (0.6.10): the newly selected
                 // glyph springs from 0.78 to full size on the
                 // fast secondary press spring, so the tap gets a
@@ -2365,7 +2361,8 @@ class MainActivity : Activity() {
                 iv.setColorFilter(white55)
                 tv.setTextColor(white55)
                 tv.typeface = mediumTf
-                tabDots[tabName]?.visibility = View.INVISIBLE
+                box.background = null
+                tabDots[tabName]?.visibility = View.GONE
                 iv.scaleX = 1f
                 iv.scaleY = 1f
             }
@@ -2391,15 +2388,6 @@ class MainActivity : Activity() {
             // answers a tap the same way (filled = primary spring).
             MotionPress.attach(this, primary = filled) { springsOff() }
         }
-    }
-
-    /** Small accent dot shown beneath an active transport toggle. */
-    private fun dotView(): View = View(this).apply {
-        background = GradientDrawable().apply {
-            setColor(accent)
-            shape = GradientDrawable.OVAL
-        }
-        visibility = View.INVISIBLE
     }
 
     /** Solid rounded fill (Spotify surfaces are flat, not glass). */
@@ -2772,7 +2760,7 @@ class MainActivity : Activity() {
         row.addView(skelBlock(52, 9, 52))
         val text = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(13), 0, dp(8), 0)
+            setPadding(dp(12), 0, dp(8), 0)
         }
         text.addView(skelBlock(13, 6, 170))
         val sub = skelBlock(11, 6, 110)
@@ -2909,7 +2897,7 @@ class MainActivity : Activity() {
                 rowLp.topMargin = if (r == 0) dp(18) else dp(8)
                 rowL.layoutParams = rowLp
                 repeat(2) { c ->
-                    val cell = skelBlock(56, 8)
+                    val cell = skelBlock(56, 14)
                     val cellLp = LinearLayout.LayoutParams(0, dp(56), 1f)
                     if (c == 1) cellLp.marginStart = dp(8)
                     cell.layoutParams = cellLp
@@ -2979,7 +2967,7 @@ class MainActivity : Activity() {
                 // before any shelf. Both render paths (cold and
                 // warm swap) converge here, below beginScreen.
                 content.addView(
-                    label(greetingSubtitle(), 13.5f, white50).apply {
+                    label(greetingSubtitle(), 15f, white55).apply {
                         val lp = LinearLayout.LayoutParams(-1, -2)
                         lp.topMargin = dp(3)
                         layoutParams = lp
@@ -3365,7 +3353,7 @@ class MainActivity : Activity() {
         val chip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = solidBg(8f, surface)
+            background = solidBg(14f, surface)
             clipToOutline = true
             isClickable = true
         }
@@ -3415,7 +3403,7 @@ class MainActivity : Activity() {
      *  that left quick picks cutting titles the shelves showed
      *  in full). */
     private fun cardTitle(text: String): TextView =
-        label(text, 13.5f, Color.WHITE, mediumTf).apply {
+        label(text, 14f, Color.WHITE, semiboldTf).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -3524,7 +3512,7 @@ class MainActivity : Activity() {
             box.layoutParams = boxLp
             val img = ImageView(this).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
-                roundedClip(this, 10)
+                roundedClip(this, 12)
             }
             val artTrack = song ?: rep
             ArtworkLoader.load(
@@ -3608,7 +3596,7 @@ class MainActivity : Activity() {
             box.layoutParams = boxLp
             val img = ImageView(this).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
-                roundedClip(this, 10)
+                roundedClip(this, 12)
             }
             ArtworkLoader.load(item.artworkLarge ?: item.artworkSmall, img, item.artworkSmall)
             if (showProgress) {
@@ -4558,7 +4546,7 @@ class MainActivity : Activity() {
                 lp.bottomMargin = dp(6)
                 layoutParams = lp
                 addView(
-                    label("Recent Searches", 21f, Color.WHITE, boldTf),
+                    label("Recent Searches", 22f, Color.WHITE, semiboldTf),
                     LinearLayout.LayoutParams(0, -2, 1f)
                 )
                 addView(label("Clear all", 13.5f, white55, mediumTf).apply {
@@ -4920,11 +4908,11 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             background = GradientDrawable().apply {
                 setColor(Color.argb(38, 255, 255, 255))
-                cornerRadius = dp(12).toFloat()
+                cornerRadius = dp(999).toFloat()
             }
-            setPadding(dp(12), 0, dp(6), 0)
+            setPadding(dp(16), 0, dp(8), 0)
         }
-        val fLp = LinearLayout.LayoutParams(-1, dp(48))
+        val fLp = LinearLayout.LayoutParams(-1, dp(50))
         fLp.topMargin = dp(14)
         field.layoutParams = fLp
         field.addView(icon(R.drawable.ic_search, white50), LinearLayout.LayoutParams(dp(18), dp(18)))
@@ -5191,7 +5179,7 @@ class MainActivity : Activity() {
         // by 26dp above and only 4dp below the header, so groups
         // read as one cramped column. 34/10 gives each section a
         // visible start.
-        val tv = label(text.uppercase(), 13f, white50, boldTf).apply { letterSpacing = 0.12f }
+        val tv = label(text.uppercase(), 12.5f, white50, semiboldTf).apply { letterSpacing = 0.08f }
         val lp = LinearLayout.LayoutParams(-1, -2)
         lp.topMargin = dp(34)
         lp.bottomMargin = dp(10)
@@ -6384,7 +6372,7 @@ class MainActivity : Activity() {
         }
         val img = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            roundedClip(this, 10)
+            roundedClip(this, 12)
         }
         ArtworkLoader.load(
             track.artworkLarge ?: track.artworkSmall, img,
@@ -6507,9 +6495,9 @@ class MainActivity : Activity() {
     }
 
     private fun hairline(): View {
-        val v = View(this).apply { setBackgroundColor(Color.argb(23, 255, 255, 255)) }
+        val v = View(this).apply { setBackgroundColor(Color.argb(31, 255, 255, 255)) }
         val lp = LinearLayout.LayoutParams(-1, 1)
-        lp.marginStart = dp(65)
+        lp.marginStart = dp(60)
         v.layoutParams = lp
         return v
     }
@@ -6527,7 +6515,7 @@ class MainActivity : Activity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, dp(8))
+            setPadding(0, dp(7), 0, dp(7))
             rippleRect()
             setOnClickListener {
                 if (queueContext != null) setQueue(queueContext)
@@ -6546,19 +6534,19 @@ class MainActivity : Activity() {
         }
         val img = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            roundedClip(this, 9)
+            roundedClip(this, 7)
         }
-        ArtworkLoader.load(track.artworkSmall ?: track.artworkLarge, img, null, dp(52))
-        row.addView(img, LinearLayout.LayoutParams(dp(52), dp(52)))
+        ArtworkLoader.load(track.artworkSmall ?: track.artworkLarge, img, null, dp(48))
+        row.addView(img, LinearLayout.LayoutParams(dp(48), dp(48)))
         val text = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(13), 0, dp(8), 0)
+            setPadding(dp(12), 0, dp(8), 0)
         }
         text.addView(label(track.title, 16f, Color.WHITE, mediumTf).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         })
-        val artistLabel = label(track.artist, 14.5f, white50).apply {
+        val artistLabel = label(track.artist, 14f, white50).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -6905,7 +6893,7 @@ class MainActivity : Activity() {
         row.addView(img, LinearLayout.LayoutParams(dp(52), dp(52)))
         val text = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(13), 0, dp(8), 0)
+            setPadding(dp(12), 0, dp(8), 0)
         }
         text.addView(label(album.title, 16f, Color.WHITE, mediumTf).apply {
             maxLines = 1
@@ -6941,14 +6929,14 @@ class MainActivity : Activity() {
             box.layoutParams = boxLp
             val img = ImageView(this).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
-                roundedClip(this, 10)
+                roundedClip(this, 12)
             }
             ArtworkLoader.load(
                 sizedArtwork(album.artworkLarge ?: album.artworkSmall, 540), img,
                 album.artworkSmall, dp(132)
             )
             box.addView(img, LinearLayout.LayoutParams(dp(132), dp(132)))
-            box.addView(label(album.title, 13.5f, Color.WHITE, mediumTf).apply {
+            box.addView(label(album.title, 14f, Color.WHITE, semiboldTf).apply {
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
                 val lp = LinearLayout.LayoutParams(-1, -2)
@@ -7443,7 +7431,7 @@ class MainActivity : Activity() {
         row.addView(img, LinearLayout.LayoutParams(dp(52), dp(52)))
         val text = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(13), 0, dp(8), 0)
+            setPadding(dp(12), 0, dp(8), 0)
         }
         text.addView(label(ref.title, 16f, Color.WHITE, mediumTf).apply {
             maxLines = 1
@@ -7582,24 +7570,10 @@ class MainActivity : Activity() {
     private fun buildNowPlaying(root: FrameLayout) {
         nowPlaying = FrameLayout(this).apply {
             visibility = View.GONE
-            setBackgroundColor(bgColor)
         }
-        // 0.6.3 (audit S9): NO color filter and NO separate shade
-        // view — the loader's blurred backdrop is pre-darkened
-        // (see ArtworkLoader.blur), so this single layer is the
-        // whole backdrop treatment.
-        npBackdrop = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-        }
-        nowPlaying.addView(npBackdrop, FrameLayout.LayoutParams(-1, -1))
-        // Ambient glow layer (v6 refinement): a radial wash of the
-        // artwork's dominant color, crossfaded on track change.
-        npAmbient = View(this).apply { visibility = View.GONE }
+        npAmbient = View(this).apply { background = npGradient(null) }
         nowPlaying.addView(npAmbient, FrameLayout.LayoutParams(-1, -1))
 
-        // The player scrolls (v6 refinement): the Spotify top layout
-        // stays intact, and Lyrics preview + Related Songs live
-        // below the fold.
         // 0.6.1: the scroll view is drag-aware — a downward drag
         // from the header/artwork zone at scroll-top drags the
         // whole panel toward dismissal (NpScrollView owns the
@@ -7610,67 +7584,48 @@ class MainActivity : Activity() {
         }
         val scroll = npScroll
         npScroll.zoneTest = { y ->
-            ::npArtwork.isInitialized && y <= npArtwork.bottom.toFloat()
+            ::npArtwork.isInitialized &&
+                y <= ((npArtwork.parent as? View)?.bottom ?: npArtwork.bottom).toFloat()
         }
         npScroll.onDrag = { dy -> onNpDrag(dy) }
         npScroll.onDragEnd = { dy, v -> onNpDragEnd(dy, v) }
-        // The ambient wash steps aside while the panel scrolls
-        // (0.6.3, audit S9): a full-screen radial layer under a
-        // moving scroll is the NP frame budget's biggest tenant.
-        // It restores ~200ms after the scroll settles, through
-        // the same applyAmbient the track change uses.
-        val ambientRestore = Runnable {
-            if (::nowPlaying.isInitialized && nowPlaying.visibility == View.VISIBLE) {
-                applyAmbient(animate = false)
-            }
-        }
-        npScroll.setOnScrollChangeListener { _, _, _, _, _ ->
-            if (::npAmbient.isInitialized) npAmbient.visibility = View.GONE
-            handler.removeCallbacks(ambientRestore)
-            handler.postDelayed(ambientRestore, 200)
-        }
         val inner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(36), dp(24), dp(30))
+            setPadding(dp(24), dp(44), dp(24), dp(40))
         }
         scroll.addView(inner, LinearLayout.LayoutParams(-1, -2))
         nowPlaying.addView(scroll, FrameLayout.LayoutParams(-1, -1))
-
-        // ---- top bar: chevron · "Playing from {context}" · ⋮ ----
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        // 0.6.1: the chevron moved OUT of the scroll content into a
-        // pinned button (it used to scroll away — Arz: "there is no
-        // back button"); this slot is a spacer so the centered
-        // context block keeps its exact geometry.
-        topBar.addView(View(this), LinearLayout.LayoutParams(dp(40), dp(40)))
-        val ctxBox = LinearLayout(this).apply {
+        npCloseBtn = icon(R.drawable.ic_chevron_down, Color.WHITE).apply {
+            contentDescription = "Close player"
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setOnClickListener { hideNowPlaying() }
+        }
+        topBar.addView(npCloseBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+        val contextBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
         }
-        npContextSmall = label("Playing from", 11.5f, white55).apply {
+        npContextKindLabel = label("", 10.5f, white55, semiboldTf).apply {
             gravity = Gravity.CENTER
+            letterSpacing = 0.08f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
-        npContextBig = label("", 13.5f, Color.WHITE, semiboldTf).apply {
+        npContextNameLabel = label("", 13.5f, Color.WHITE, semiboldTf).apply {
             gravity = Gravity.CENTER
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        ctxBox.addView(npContextSmall)
-        ctxBox.addView(npContextBig)
-        topBar.addView(ctxBox, LinearLayout.LayoutParams(0, -2, 1f))
+        contextBox.addView(npContextKindLabel)
+        contextBox.addView(npContextNameLabel)
+        topBar.addView(contextBox, LinearLayout.LayoutParams(0, -2, 1f))
         val npMore = icon(R.drawable.ic_more, Color.WHITE).apply {
             contentDescription = "More options"
-            if (glassOn()) {
-                background = GradientDrawable().apply {
-                    setColor(Color.argb(70, 20, 20, 26))
-                    shape = GradientDrawable.OVAL
-                    setStroke(dp(1), Color.argb(80, 255, 255, 255))
-                }
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-            }
+            setPadding(dp(8), dp(8), dp(8), dp(8))
             setOnClickListener { showNpMenu() }
         }
         topBar.addView(npMore, LinearLayout.LayoutParams(dp(40), dp(40)))
@@ -7679,7 +7634,7 @@ class MainActivity : Activity() {
         val artSize = resources.displayMetrics.widthPixels - dp(48)
         npArtwork = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            roundedClip(this, 10)
+            roundedClip(this, 8)
             // 0.6.3 (audit S9): the real-time elevation shadow
             // (dp(24) — a full-screen blur pass under the hero on
             // every frame) is replaced by a static edge-light
@@ -7687,41 +7642,35 @@ class MainActivity : Activity() {
             // rendering, same "lifted card" read.
             foreground = GradientDrawable().apply {
                 setColor(Color.TRANSPARENT)
-                cornerRadius = dp(10).toFloat()
+                cornerRadius = dp(8).toFloat()
                 setStroke(dp(1), Color.argb(60, 255, 255, 255))
             }
         }
-        val artLp = LinearLayout.LayoutParams(artSize, artSize)
-        artLp.topMargin = dp(22)
-        inner.addView(npArtwork, artLp)
-
-        // Current synced lyric line, directly above the title
-        // (Spotify inspo). Tap opens the full lyrics view. Hidden
-        // until synced lyrics for this track actually exist.
-        // 0.6.5: the line NEVER truncates (Arz's phone test: a long
-        // line ellipsized mid-sentence) — no ellipsize, wraps to at
-        // most 3 lines at wrap-content height. The NP content is a
-        // scroll column, so the extra height is absorbed by the
-        // scroll; artwork and controls keep their layout.
-        npLyricLine = label("", 15.5f, Color.WHITE, semiboldTf).apply {
-            maxLines = 3
-            visibility = View.GONE
-            isClickable = true
-            setOnClickListener { showLyrics() }
+        val artWrap = FrameLayout(this)
+        val artShadow = View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.argb(110, 0, 0, 0))
+                cornerRadius = dp(8).toFloat()
+            }
         }
-        val lyricLp = LinearLayout.LayoutParams(-1, -2)
-        lyricLp.topMargin = dp(20)
-        inner.addView(npLyricLine, lyricLp)
+        val shadowLp = FrameLayout.LayoutParams(artSize - dp(12), artSize - dp(12))
+        shadowLp.leftMargin = dp(6)
+        shadowLp.topMargin = dp(12)
+        artWrap.addView(artShadow, shadowLp)
+        artWrap.addView(npArtwork, FrameLayout.LayoutParams(artSize, artSize))
+        val artLp = LinearLayout.LayoutParams(artSize, artSize)
+        artLp.topMargin = dp(24)
+        inner.addView(artWrap, artLp)
 
         val meta = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         val metaLp = LinearLayout.LayoutParams(-1, -2)
-        metaLp.topMargin = dp(8)
+        metaLp.topMargin = dp(28)
         meta.layoutParams = metaLp
         val metaText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        npTitle = label("", 21f, Color.WHITE, boldTf).apply {
+        npTitle = label("", 20f, Color.WHITE, boldTf).apply {
             // 0.6.16: two lines before the ellipsis — long titles
             // ("Open Secret Bibek kothay", "snakelike (the stars
             // collide)") were cut mid-word on one line in Arz's
@@ -7730,7 +7679,7 @@ class MainActivity : Activity() {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
-        npArtist = label("", 16.5f, white55).apply {
+        npArtist = label("", 15f, white55).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             isClickable = true
@@ -7745,16 +7694,12 @@ class MainActivity : Activity() {
         metaText.addView(npTitle)
         metaText.addView(npArtist)
         meta.addView(metaText, LinearLayout.LayoutParams(0, -2, 1f))
-        npHeart = icon(R.drawable.ic_heart_outline, white75).apply {
+        npHeartBtn = icon(R.drawable.ic_heart_outline, white55).apply {
             contentDescription = "Favorite"
+            setPadding(dp(8), dp(8), dp(8), dp(8))
             setOnClickListener { toggleFavorite() }
         }
-        meta.addView(npHeart, LinearLayout.LayoutParams(dp(38), dp(38)))
-        val npAdd = icon(R.drawable.ic_add_circle, white75).apply {
-            contentDescription = "Add to Playlist"
-            setOnClickListener { current?.let { showAddToPlaylist(it) } }
-        }
-        meta.addView(npAdd, LinearLayout.LayoutParams(dp(38), dp(38)))
+        meta.addView(npHeartBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
         inner.addView(meta)
 
         // Playback failure surface: when a track cannot play, the real
@@ -7809,79 +7754,73 @@ class MainActivity : Activity() {
                 }
             })
         }
-        val seekLp = LinearLayout.LayoutParams(-1, dp(26))
-        seekLp.topMargin = dp(14)
+        val seekLp = LinearLayout.LayoutParams(-1, dp(22))
+        seekLp.topMargin = dp(24)
         inner.addView(npSeek, seekLp)
         val times = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        npElapsed = label("0:00", 12.5f, white55)
-        npRemaining = label("0:00", 12.5f, white55)
+        npElapsed = label("0:00", 11.5f, white55).apply {
+            fontFeatureSettings = "tnum"
+        }
+        npRemaining = label("-0:00", 11.5f, white55).apply {
+            fontFeatureSettings = "tnum"
+        }
         times.addView(npElapsed, LinearLayout.LayoutParams(0, -2, 1f))
         times.addView(npRemaining)
         inner.addView(times)
 
-        // v6.1 glass: the transport + bottom rows live in ONE zone
-        // so the whole block carries a single glass fill over the
-        // (genuinely blurred) backdrop when glass is on; with
-        // glass off the zone is invisible and the v6 solid layout
-        // is pixel-identical.
-        val controlZone = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            if (glassOn()) {
-                background = npGlass(18f)
-                setPadding(dp(10), dp(6), dp(10), dp(8))
-            }
-        }
-        val zoneLp = LinearLayout.LayoutParams(-1, -2)
-        zoneLp.topMargin = dp(16)
-        controlZone.layoutParams = zoneLp
-
-        // ---- controls: shuffle · prev · BIG white play · next · sleep ----
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), 0, dp(6), 0)
         }
         val controlsLp = LinearLayout.LayoutParams(-1, -2)
+        controlsLp.topMargin = dp(14)
         controls.layoutParams = controlsLp
-        // Spotify state treatment (spec §2.1/§3): active = accent
-        // glyph + a dot beneath it; repeat-one works a "1" into the
-        // glyph.
-        npShuffleBtn = icon(R.drawable.ic_shuffle, white55).apply {
-            contentDescription = "Shuffle"
-            setOnClickListener { toggleShuffle() }
+        fun transportToggle(
+            res: Int, desc: String, onClick: () -> Unit
+        ): Pair<LinearLayout, Pair<ImageView, View>> {
+            val btn = icon(res, white55).apply {
+                contentDescription = desc
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                setOnClickListener { onClick() }
+            }
+            val dot = View(this).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(accent)
+                }
+                visibility = View.INVISIBLE
+            }
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+            box.addView(btn, LinearLayout.LayoutParams(dp(42), dp(42)))
+            val dotLp = LinearLayout.LayoutParams(dp(4), dp(4))
+            dotLp.topMargin = dp(1)
+            box.addView(dot, dotLp)
+            return box to (btn to dot)
         }
-        npShuffleDot = dotView()
-        // 0.6.12 ALIGNMENT PASS (Arz: "the buttons are not
-        // aligned"): the state dots used to STACK under the
-        // shuffle/repeat glyphs in a vertical column, pushing
-        // those glyphs UP out of the row's center line while
-        // prev/next/sleep sat dead center. Every transport slot
-        // is now the same height, every glyph is centered in an
-        // identically padded box, and the dots OVERLAY the
-        // bottom of the slot (pinned, centered) instead of
-        // displacing the glyph. One center line for the row.
-        val shuffleBox = FrameLayout(this)
-        shuffleBox.addView(npShuffleBtn, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
-        val shDotLp = FrameLayout.LayoutParams(dp(4), dp(4), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
-        shDotLp.bottomMargin = dp(2)
-        shuffleBox.addView(npShuffleDot, shDotLp)
+        val (shuffleBox, shuffleParts) = transportToggle(
+            R.drawable.ic_shuffle, "Shuffle"
+        ) { toggleShuffle() }
+        npShuffleBtn = shuffleParts.first
+        npShuffleDot = shuffleParts.second
         val prevBtn = icon(R.drawable.ic_skip_prev, Color.WHITE).apply {
             contentDescription = "Previous track"
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setPadding(dp(10), dp(10), dp(10), dp(10))
             setOnClickListener { playPrevious() }
         }
-        // The big white circular play/pause (inspo): white disc,
-        // black glyph, buffering spinner overlaid while resolving.
-        val playSlot = FrameLayout(this)
+        val playSlot = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.WHITE)
+            }
+        }
         npPlayButton = ImageView(this).apply {
             setImageResource(R.drawable.ic_play)
             setColorFilter(Color.BLACK)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            background = GradientDrawable().apply {
-                setColor(Color.WHITE)
-                shape = GradientDrawable.OVAL
-            }
-            setPadding(dp(19), dp(19), dp(19), dp(19))
+            setPadding(dp(17), dp(17), dp(17), dp(17))
             isClickable = true
             isFocusable = true
             contentDescription = "Play"
@@ -7891,217 +7830,96 @@ class MainActivity : Activity() {
         npBuffering = ProgressBar(this).apply {
             isIndeterminate = true
             visibility = View.GONE
-            indeterminateTintList = ColorStateList.valueOf(accent)
+            indeterminateTintList = ColorStateList.valueOf(Color.BLACK)
         }
         playSlot.addView(npBuffering, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
         val nextBtn = icon(R.drawable.ic_skip_next, Color.WHITE).apply {
             contentDescription = "Next track"
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setPadding(dp(10), dp(10), dp(10), dp(10))
             setOnClickListener { playNext() }
         }
-        // Sleep timer takes the fifth slot (inspo); its glyph tints
-        // accent while a timer is armed.
-        npSleepBtn = icon(R.drawable.ic_sleep, white75).apply {
+        val (repeatBox, repeatParts) = transportToggle(
+            R.drawable.ic_repeat, "Repeat"
+        ) { toggleRepeat() }
+        npRepeatBtn = repeatParts.first
+        npRepeatDot = repeatParts.second
+        controls.addView(shuffleBox, LinearLayout.LayoutParams(0, -2, 1f))
+        controls.addView(prevBtn, LinearLayout.LayoutParams(0, dp(64), 1f))
+        controls.addView(playSlot, LinearLayout.LayoutParams(dp(64), dp(64)))
+        controls.addView(nextBtn, LinearLayout.LayoutParams(0, dp(64), 1f))
+        controls.addView(repeatBox, LinearLayout.LayoutParams(0, -2, 1f))
+        inner.addView(controls)
+
+        val bottomRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val bottomLp = LinearLayout.LayoutParams(-1, -2)
+        bottomLp.topMargin = dp(18)
+        bottomRow.layoutParams = bottomLp
+        npSleepBtn = icon(R.drawable.ic_sleep, white55).apply {
             contentDescription = "Sleep timer"
-            setPadding(dp(13), dp(13), dp(13), dp(13))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
             setOnClickListener { showSleepMenu() }
         }
-        controls.addView(shuffleBox, LinearLayout.LayoutParams(0, dp(56), 1f))
-        controls.addView(prevBtn, LinearLayout.LayoutParams(0, dp(56), 1f))
-        controls.addView(playSlot, LinearLayout.LayoutParams(0, dp(64), 1.2f))
-        controls.addView(nextBtn, LinearLayout.LayoutParams(0, dp(56), 1f))
-        controls.addView(npSleepBtn, LinearLayout.LayoutParams(0, dp(56), 1f))
-        controlZone.addView(controls)
+        bottomRow.addView(npSleepBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+        bottomRow.addView(View(this), LinearLayout.LayoutParams(0, dp(40), 1f))
+        val npShareBtn = icon(R.drawable.ic_share, white55).apply {
+            contentDescription = "Share"
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setOnClickListener { shareTrack(current) }
+        }
+        bottomRow.addView(npShareBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+        val npQueueBtn = icon(R.drawable.ic_queue, white55).apply {
+            contentDescription = "Queue"
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setOnClickListener { showQueue() }
+        }
+        bottomRow.addView(npQueueBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+        inner.addView(bottomRow)
 
         npSleepLabel = label("", 12.5f, white55).apply {
             gravity = Gravity.CENTER
             visibility = View.GONE
         }
         val sleepLp = LinearLayout.LayoutParams(-1, -2)
-        sleepLp.topMargin = dp(10)
-        controlZone.addView(npSleepLabel, sleepLp)
+        sleepLp.topMargin = dp(6)
+        inner.addView(npSleepLabel, sleepLp)
 
-        // ---- bottom row: lyrics · repeat · download · share · queue ----
-        val bottomRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(10), 0, dp(10), 0)
-        }
-        val bottomLp = LinearLayout.LayoutParams(-1, -2)
-        bottomLp.topMargin = dp(18)
-        bottomRow.layoutParams = bottomLp
-        val lyricsBtn = icon(R.drawable.ic_lyrics, white75).apply {
-            contentDescription = "Lyrics"
-            setPadding(dp(7), dp(7), dp(7), dp(7))
-            setOnClickListener { showLyrics() }
-        }
-        npRepeatBtn = icon(R.drawable.ic_repeat, white55).apply {
-            contentDescription = "Repeat"
-            setOnClickListener { toggleRepeat() }
-        }
-        npRepeatDot = dotView()
-        // Same overlay treatment as shuffle (0.6.12 alignment
-        // pass): glyph centered, dot pinned to the slot's bottom.
-        val repeatBox = FrameLayout(this)
-        repeatBox.addView(npRepeatBtn, FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER))
-        val rpDotLp = FrameLayout.LayoutParams(dp(4), dp(4), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
-        rpDotLp.bottomMargin = dp(1)
-        repeatBox.addView(npRepeatDot, rpDotLp)
-        npDownloadBtn = icon(R.drawable.ic_download, white75).apply {
-            contentDescription = "Download"
-            setOnClickListener { downloadCurrent() }
-        }
-        npDownloadProgress = ProgressBar(this).apply {
-            isIndeterminate = true
-            visibility = View.GONE
-            indeterminateTintList = ColorStateList.valueOf(accent)
-        }
-        // Download slot: arrow (idle) -> indeterminate ring (working) ->
-        // accent check (done), the three states in one footprint.
-        val downloadSlot = FrameLayout(this)
-        downloadSlot.addView(npDownloadBtn, FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER))
-        downloadSlot.addView(npDownloadProgress, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
-        val shareBtn = icon(R.drawable.ic_share, white75).apply {
-            contentDescription = "Share"
-            setPadding(dp(7), dp(7), dp(7), dp(7))
-            setOnClickListener { shareTrack(current) }
-        }
-        val queueBtn = icon(R.drawable.ic_queue, white75).apply {
-            contentDescription = "Queue"
-            setPadding(dp(7), dp(7), dp(7), dp(7))
-            setOnClickListener { showQueue() }
-        }
-        bottomRow.addView(lyricsBtn, LinearLayout.LayoutParams(0, dp(40), 1f))
-        bottomRow.addView(repeatBox, LinearLayout.LayoutParams(0, dp(40), 1f))
-        bottomRow.addView(downloadSlot, LinearLayout.LayoutParams(0, dp(40), 1f))
-        bottomRow.addView(shareBtn, LinearLayout.LayoutParams(0, dp(40), 1f))
-        bottomRow.addView(queueBtn, LinearLayout.LayoutParams(0, dp(40), 1f))
-        controlZone.addView(bottomRow)
-        val privacyRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(dp(10), dp(6), dp(10), 0)
-        }
-        val hideSongBtn = label("Hide this song", 13.5f, white75, mediumTf).apply {
-            gravity = Gravity.CENTER
-            setPadding(dp(14), dp(9), dp(14), dp(9))
-            isClickable = true
-            setOnClickListener {
-                Presence.hide(this@MainActivity, "song", current)
-                Toast.makeText(
-                    this@MainActivity, "This song is hidden from presence", Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
-        val privateBtn = label(
-            if (Presence.privateSession) "Private session on" else "Private session",
-            13.5f, white75, mediumTf
-        ).apply {
-            gravity = Gravity.CENTER
-            setPadding(dp(14), dp(9), dp(14), dp(9))
-            isClickable = true
-            setOnClickListener {
-                if (Presence.privateSession) {
-                    Presence.unhide(this@MainActivity)
-                    text = "Private session"
-                    if (isPlayingSafe()) current?.let { Presence.post(this@MainActivity, "playing", it) }
-                    Toast.makeText(
-                        this@MainActivity, "Private session off", Toast.LENGTH_SHORT
-                    ).show()
-                } else {
-                    Presence.hide(this@MainActivity, "session", current)
-                    text = "Private session on"
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Private session on. Nothing is shared.",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-        }
-        privacyRow.addView(hideSongBtn)
-        privacyRow.addView(privateBtn)
-        controlZone.addView(privacyRow)
-        inner.addView(controlZone)
-
-        // 0.6.9: the shared press treatment on the whole transport
-        // block — play/pause on the primary (stiffer) spring, every
-        // other control on the secondary one. No call site grows
-        // its own press animation after this.
-        MotionPress.attach(npPlayButton, primary = true) { springsOff() }
-        listOf(
-            prevBtn, nextBtn, npShuffleBtn, npSleepBtn, npRepeatBtn,
-            npHeart, npAdd, npDownloadBtn, lyricsBtn, shareBtn, queueBtn, npMore
-        ).forEach { MotionPress.attach(it, primary = false) { springsOff() } }
-
-        // ---- Lyrics preview card (inspo): current + next line ----
         npLyricsCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            // Glass over the blurred artwork backdrop when glass is
-            // on (0.6.1); the v6 solid card when it is off.
-            background = if (glassOn()) npGlass(14f) else solidBg(14f, surface2)
-            setPadding(dp(16), dp(12), dp(16), dp(14))
             visibility = View.GONE
+            setPadding(dp(20), dp(18), dp(20), dp(20))
             isClickable = true
+            contentDescription = "Lyrics. Tap to expand."
             setOnClickListener { showLyrics() }
         }
+        npLyricsCard.addView(label("Lyrics", 13f, Color.WHITE, boldTf))
+        npLyricLine = label("", 20f, Color.WHITE, semiboldTf).apply {
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(10), 0, 0)
+        }
+        npLyricsCard.addView(npLyricLine, LinearLayout.LayoutParams(-1, -2))
         val cardLp = LinearLayout.LayoutParams(-1, -2)
         cardLp.topMargin = dp(22)
-        npLyricsCard.layoutParams = cardLp
-        npLyricsCard.addView(label("LYRICS", 11f, white55, semiboldTf).apply {
-            letterSpacing = 0.12f
-        })
-        // 0.6.5: same no-truncation rule as the above-title line —
-        // lyric text wraps fully (up to 3 lines), never ellipsizes.
-        npLyricsCardCur = label("", 16.5f, Color.WHITE, semiboldTf).apply {
-            maxLines = 3
-            setPadding(0, dp(5), 0, 0)
-        }
-        npLyricsCardNext = label("", 14.5f, white50).apply {
-            maxLines = 3
-        }
-        npLyricsCard.addView(npLyricsCardCur)
-        npLyricsCard.addView(npLyricsCardNext)
-        inner.addView(npLyricsCard)
+        inner.addView(npLyricsCard, cardLp)
 
-        // ---- About the artist card (0.6.17) ----
-        // Spotify places this under the song; here it sits under
-        // the lyrics preview inside the same scroll column and is
-        // populated lazily by updateNpAbout — empty and hidden
-        // until the current track's artist page has landed.
-        npAboutCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = if (glassOn()) npGlass(14f) else solidBg(14f, surface2)
-            setPadding(dp(16), dp(12), dp(16), dp(14))
+        MotionPress.attach(npPlayButton, primary = true) { springsOff() }
+        listOf(
+            prevBtn, nextBtn, npMore, npCloseBtn, npHeartBtn,
+            npShuffleBtn, npRepeatBtn, npSleepBtn, npShareBtn, npQueueBtn
+        ).forEach { MotionPress.attach(it, primary = false) { springsOff() } }
+
+        npSheetDim = View(this).apply {
             visibility = View.GONE
+            setBackgroundColor(Color.BLACK)
+            alpha = 0f
             isClickable = true
         }
-        val aboutLp = LinearLayout.LayoutParams(-1, -2)
-        aboutLp.topMargin = dp(14)
-        npAboutCard.layoutParams = aboutLp
-        inner.addView(npAboutCard)
-
-        // Pinned chevron-down (0.6.1): a child of the PANEL, not of
-        // the scroll content, so it sits at the same spot as the
-        // old in-scroll chevron and never scrolls away. It
-        // translates with the panel during drag-dismiss, like a
-        // real sheet handle should.
-        npCloseBtn = icon(R.drawable.ic_chevron_down, Color.WHITE).apply {
-            contentDescription = "Close player"
-            MotionPress.attach(this, primary = false) { springsOff() }
-            background = GradientDrawable().apply {
-                setColor(if (glassOn()) Color.argb(70, 20, 20, 26) else Color.argb(46, 0, 0, 0))
-                shape = GradientDrawable.OVAL
-                if (glassOn()) setStroke(dp(1), Color.argb(80, 255, 255, 255))
-            }
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            setOnClickListener { hideNowPlaying() }
-        }
-        val closeLp = FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP or Gravity.START)
-        closeLp.leftMargin = dp(24)
-        closeLp.topMargin = dp(36)
-        nowPlaying.addView(npCloseBtn, closeLp)
-
-        root.addView(nowPlaying, FrameLayout.LayoutParams(-1, -1))
+        root.addView(npSheetDim, FrameLayout.LayoutParams(-1, -1))
+        val sheetLp = FrameLayout.LayoutParams(-1, -1)
+        root.addView(nowPlaying, sheetLp)
     }
 
     /** Drag-to-dismiss in progress (0.6.9): the drag writes the
@@ -8145,6 +7963,7 @@ class MainActivity : Activity() {
         if (::mini.isInitialized) {
             mini.alpha = 1f - (p / 0.5f).coerceIn(0f, 1f)
         }
+        if (::npSheetDim.isInitialized) npSheetDim.alpha = p * 0.55f
         val contentAlpha = ((p - 0.5f) / 0.5f).coerceIn(0f, 1f)
         if (::npScroll.isInitialized) npScroll.alpha = contentAlpha
         if (::npCloseBtn.isInitialized) npCloseBtn.alpha = contentAlpha
@@ -8189,6 +8008,10 @@ class MainActivity : Activity() {
         if (!::nowPlaying.isInitialized) return
         nowPlaying.visibility = View.GONE
         nowPlaying.translationY = 0f
+        if (::npSheetDim.isInitialized) {
+            npSheetDim.visibility = View.GONE
+            npSheetDim.alpha = 0f
+        }
         if (::mini.isInitialized) mini.alpha = 1f
         if (::npScroll.isInitialized) npScroll.alpha = 1f
         if (::npCloseBtn.isInitialized) npCloseBtn.alpha = 1f
@@ -8205,6 +8028,7 @@ class MainActivity : Activity() {
         ensureOverlays()
         val wasHidden = nowPlaying.visibility != View.VISIBLE
         nowPlaying.visibility = View.VISIBLE
+        if (::npSheetDim.isInitialized) npSheetDim.visibility = View.VISIBLE
         refreshPlaybackUi()
         if (wasHidden) {
             // A fresh open starts the morph at the mini end; a
@@ -8305,12 +8129,10 @@ class MainActivity : Activity() {
             lastNpElapsed = elapsed
             npElapsed.text = elapsed
         }
-        // Right-hand label is the TOTAL duration (Spotify inspo),
-        // not a countdown.
-        val total = fmt(durInt)
-        if (total != lastNpRemaining) {
-            lastNpRemaining = total
-            npRemaining.text = total
+        val remaining = "-" + fmt((durInt - posInt).coerceAtLeast(0))
+        if (remaining != lastNpRemaining) {
+            lastNpRemaining = remaining
+            npRemaining.text = remaining
         }
         updateNpLyricLine()
     }
@@ -8348,15 +8170,13 @@ class MainActivity : Activity() {
     }
 
     private fun updateHeart() {
-        val t = current ?: return
-        val fav = isFavorite(t)
-        if (fav) {
-            npHeart.setImageResource(R.drawable.ic_heart)
-            npHeart.setColorFilter(accent)
-        } else {
-            npHeart.setImageResource(R.drawable.ic_heart_outline)
-            npHeart.setColorFilter(white75)
-        }
+        if (!::npHeartBtn.isInitialized) return
+        val fav = current?.let { isFavorite(it) } ?: false
+        npHeartBtn.setImageResource(
+            if (fav) R.drawable.ic_heart else R.drawable.ic_heart_outline
+        )
+        npHeartBtn.setColorFilter(if (fav) accent else white55)
+        npHeartBtn.contentDescription = if (fav) "Favorited" else "Favorite"
     }
 
     // ---------------------------------------------------------------- playback wiring (engine unchanged)
@@ -10092,15 +9912,21 @@ class MainActivity : Activity() {
     }
 
     private fun refreshTransportStates() {
-        if (!::npShuffleBtn.isInitialized || !::npRepeatBtn.isInitialized) return
-        npShuffleBtn.setColorFilter(if (shuffleOn) accent else white55)
-        npRepeatBtn.setImageResource(if (repeatMode == 2) R.drawable.ic_repeat_one else R.drawable.ic_repeat)
-        npRepeatBtn.setColorFilter(if (repeatMode > 0) accent else white55)
-        if (::npShuffleDot.isInitialized) {
+        if (::npShuffleBtn.isInitialized) {
+            npShuffleBtn.setColorFilter(if (shuffleOn) accent else white55)
             npShuffleDot.visibility = if (shuffleOn) View.VISIBLE else View.INVISIBLE
         }
-        if (::npRepeatDot.isInitialized) {
+        if (::npRepeatBtn.isInitialized) {
+            npRepeatBtn.setImageResource(
+                if (repeatMode == 2) R.drawable.ic_repeat_one else R.drawable.ic_repeat
+            )
+            npRepeatBtn.setColorFilter(if (repeatMode > 0) accent else white55)
             npRepeatDot.visibility = if (repeatMode > 0) View.VISIBLE else View.INVISIBLE
+        }
+        if (::npSleepBtn.isInitialized) {
+            val armed = sleepDeadline > System.currentTimeMillis() ||
+                sleepAfterTrack || sleepAfterQueue
+            npSleepBtn.setColorFilter(if (armed) accent else white55)
         }
     }
 
@@ -10454,115 +10280,6 @@ class MainActivity : Activity() {
 
     private fun isPlayingSafe(): Boolean = player?.isPlaying == true
 
-    /** About-the-artist card upkeep (0.6.17). Driven from
-     *  refreshPlaybackUi, which showNowPlaying also calls, so
-     *  opening the player and changing track both land here.
-     *  Fetches lazily — only while the player is open — once per
-     *  artist, then serves from the session cache. A track with
-     *  no YouTube artist id (the Audius catalog) simply has no
-     *  card; an artist is never guessed from the name string. */
-    private fun updateNpAbout(track: Track?) {
-        if (!::npAboutCard.isInitialized) return
-        val artistId = track?.artistId?.takeIf { it.isNotBlank() }
-        if (artistId == null) {
-            npAboutKey = null
-            npAboutCard.visibility = View.GONE
-            return
-        }
-        // Closed player: keep the key and the rendered card, so
-        // reopening on the same track reuses them untouched.
-        if (!::nowPlaying.isInitialized ||
-            nowPlaying.visibility != View.VISIBLE
-        ) return
-        if (artistId == npAboutKey) return
-        npAboutKey = artistId
-        val cached = synchronized(npAboutCache) { npAboutCache[artistId] }
-        if (cached != null) {
-            renderNpAbout(cached)
-            return
-        }
-        npAboutCard.visibility = View.GONE
-        executor.execute {
-            val page = try {
-                YtmApi.artistPage(artistId)
-            } catch (_: Throwable) {
-                null
-            }
-            if (page != null) {
-                synchronized(npAboutCache) {
-                    if (npAboutCache.size > 24) npAboutCache.clear()
-                    npAboutCache[artistId] = page
-                }
-            }
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                // The user may have skipped on while this flew.
-                if (npAboutKey != artistId) return@runOnUiThread
-                if (page != null) renderNpAbout(page)
-            }
-        }
-    }
-
-    private fun renderNpAbout(page: YtmArtistPage) {
-        npAboutCard.removeAllViews()
-        npAboutCard.addView(
-            label("ABOUT THE ARTIST", 11f, white55, semiboldTf).apply {
-                letterSpacing = 0.12f
-            }
-        )
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(10), 0, 0)
-        }
-        val art = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            clipToOutline = true
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(surface2)
-            }
-        }
-        row.addView(art, LinearLayout.LayoutParams(dp(54), dp(54)))
-        ArtworkLoader.load(page.artworkSmall ?: page.artworkLarge, art)
-        val texts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), 0, 0, 0)
-        }
-        texts.addView(label(page.name, 16f, Color.WHITE, semiboldTf).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        })
-        val subs = page.subscribers
-        if (!subs.isNullOrEmpty()) {
-            texts.addView(
-                label(
-                    if (subs.contains("subscriber", ignoreCase = true)) {
-                        subs
-                    } else {
-                        "$subs subscribers"
-                    },
-                    13f, white50
-                )
-            )
-        }
-        row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        npAboutCard.addView(row)
-        val bio = page.description
-        if (!bio.isNullOrBlank()) {
-            npAboutCard.addView(label(bio, 13.5f, white75).apply {
-                maxLines = 3
-                ellipsize = TextUtils.TruncateAt.END
-                setPadding(0, dp(10), 0, 0)
-                setLineSpacing(0f, 1.15f)
-            })
-        }
-        npAboutCard.setOnClickListener {
-            showArtist(page.id, page.name, page.artworkSmall)
-        }
-        npAboutCard.visibility = View.VISIBLE
-    }
-
     private fun refreshPlaybackUi() {
         val t = current
         val playing = isPlayingSafe()
@@ -10612,6 +10329,7 @@ class MainActivity : Activity() {
         if (::npTitle.isInitialized) {
             npTitle.text = t.title
             npArtist.text = t.artist
+            updateNpContext()
             // Hero art comes from the hi-res variant (heroArt) and
             // the blurred backdrop is generated FROM that image
             // (downscale, then blur), never by upscaling a thumbnail.
@@ -10630,7 +10348,6 @@ class MainActivity : Activity() {
                 ArtworkLoader.load(hero, npArtwork, heroFallbackArt(t), resources.displayMetrics.widthPixels) {
                     fadeInNpArtwork()
                 }
-                ArtworkLoader.loadBlurred(hero, npBackdrop)
                 npSeek.progress = 0
                 npElapsed.text = "0:00"
                 lastNpElapsed = "0:00"
@@ -10638,13 +10355,6 @@ class MainActivity : Activity() {
                 lastNpRemaining = npRemaining.text.toString()
             }
             updateHeart()
-            // "Playing from {context}" top bar (v6): the owning
-            // screen set the context; fall back to the artist.
-            if (::npContextSmall.isInitialized) {
-                npContextSmall.text =
-                    if (npContextKind.isEmpty()) "Playing from" else "Playing from $npContextKind"
-                npContextBig.text = npContextName.ifEmpty { t.artist }
-            }
             if (::miniProgress.isInitialized) {
                 lastMiniProgress = 0
                 if (!buffering) miniProgress.progress = 0
@@ -10655,21 +10365,6 @@ class MainActivity : Activity() {
                 fetchNpLyrics(t)
                 requestAmbient(t)
             }
-            // 0.6.16 backdrop self-heal (Arz's main 0.6.15 report:
-            // the NP blur "stays another" until the player is
-            // touched): if the backdrop is sitting EMPTY on any
-            // playback refresh — an in-flight decode dropped, a
-            // cold open — re-request it for the CURRENT track.
-            // A cache hit applies instantly; an in-flight decode
-            // just gains a waiter via decodeShared's dedup, so
-            // this can never double-fetch or blank a good
-            // backdrop (it only fires while the view is empty).
-            if (::npBackdrop.isInitialized && npBackdrop.drawable == null) {
-                ArtworkLoader.loadBlurred(hero, npBackdrop)
-            }
-            // About-the-artist card (0.6.17): follows the same
-            // current-track refresh; internally lazy and cached.
-            updateNpAbout(t)
         }
         if (::lyricsOverlay.isInitialized && LyricsFollow.shouldFollow(
                 lyricsOverlay.visibility == View.VISIBLE,
@@ -10910,41 +10605,46 @@ class MainActivity : Activity() {
      *  lyrics overlay (when open) takes the solid ambient color.
      *  Toggle OFF or no usable color = the neutral player. */
     private fun applyAmbient(animate: Boolean) {
-        // 0.6.9: the chrome glass tint follows the ambient color;
-        // repaint it whenever the ambient state is re-applied.
         chromeBlurViews.forEach { it.invalidate() }
         if (!::npAmbient.isInitialized) return
         val c = if (ambientOn()) ambientColor else null
-        if (c == null) {
-            npAmbient.visibility = View.GONE
-            if (::lyricsOverlay.isInitialized && lyricsOverlay.visibility == View.VISIBLE) {
-                lyricsOverlay.setBackgroundColor(bgColor)
-            }
-            return
-        }
-        // 0.6.12 FIX (Arz's screenshot: "the background is a
-        // fucking egg"): this drawable used to be shape OVAL with
-        // a radial gradient, which CLIPS the wash to the ellipse
-        // inscribed in the full-screen layer — a giant tinted egg
-        // floating on the page background, worst since 0.6.11
-        // tinted the page itself so the edge showed even harder.
-        // The ambient is now a full-bleed rectangle wash: the
-        // artwork color, strong at the top, melting into the page
-        // background with no edge anywhere (the Spotify-style
-        // ambience this was always meant to be). One shared
-        // builder (0.6.13): Now Playing and the lyrics page wear
-        // the SAME wash, never two dialects of it.
-        npAmbient.background = ambientWash(c)
+        npAmbient.background = npGradient(c)
         npAmbient.visibility = View.VISIBLE
-        if (animate && !reduceMotion()) {
-            npAmbient.alpha = 0f
-            npAmbient.animate().alpha(1f).setDuration(450).setInterpolator(iosEase).start()
-        } else {
-            npAmbient.alpha = 1f
-        }
+        npAmbient.alpha = 1f
+        updateNpLyricsCard()
         if (::lyricsOverlay.isInitialized && lyricsOverlay.visibility == View.VISIBLE) {
-            lyricsOverlay.background = lyricsBackdrop()
+            if (c == null) lyricsOverlay.setBackgroundColor(bgColor)
+            else lyricsOverlay.background = lyricsBackdrop()
         }
+    }
+
+    private fun npGradient(c: Int?): GradientDrawable {
+        val top: Int
+        val mid: Int
+        if (c == null) {
+            top = tintWithAccent(Color.rgb(10, 10, 10), 0.10f)
+            mid = Color.rgb(5, 5, 5)
+        } else {
+            val hsv = FloatArray(3)
+            Color.colorToHSV(c, hsv)
+            hsv[1] = hsv[1].coerceAtMost(0.72f)
+            hsv[2] = hsv[2].coerceAtMost(0.40f)
+            val capped = Color.HSVToColor(hsv)
+            top = Color.rgb(
+                (Color.red(capped) * 0.92f + Color.red(accent) * 0.08f).toInt(),
+                (Color.green(capped) * 0.92f + Color.green(accent) * 0.08f).toInt(),
+                (Color.blue(capped) * 0.92f + Color.blue(accent) * 0.08f).toInt()
+            )
+            mid = Color.rgb(
+                (Color.red(top) * 0.45f).toInt(),
+                (Color.green(top) * 0.45f).toInt(),
+                (Color.blue(top) * 0.45f).toInt()
+            )
+        }
+        return GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(top, mid, Color.rgb(2, 2, 2), Color.BLACK)
+        )
     }
 
     /** The lyrics page backdrop (0.6.14): a FULLY OPAQUE
@@ -10991,20 +10691,6 @@ class MainActivity : Activity() {
         }
     }
 
-    /** The ambient wash shared by Now Playing and the lyrics
-     *  page (0.6.13): artwork color strong at the top, melting
-     *  through a mid stop into the page background. A rectangle
-     *  gradient — it can never draw the 0.6.12 egg again. */
-    private fun ambientWash(c: Int): GradientDrawable = GradientDrawable(
-        GradientDrawable.Orientation.TOP_BOTTOM,
-        intArrayOf(
-            Color.argb(235, Color.red(c), Color.green(c), Color.blue(c)),
-            Color.argb(150, Color.red(c), Color.green(c), Color.blue(c)),
-            bgColor,
-            bgColor
-        )
-    )
-
     // ------------------------------------------------------------ v6: Now Playing lyrics
 
     /** The track's effective lyric offset: its own value when set,
@@ -11048,16 +10734,26 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Shows/hides the lyric line + preview card for the current
-     *  [npLyrics] state. */
+    private fun updateNpLyricsCard() {
+        if (!::npLyricsCard.isInitialized) return
+        val has = !npLyrics?.synced.isNullOrEmpty()
+        npLyricsCard.visibility = if (has) View.VISIBLE else View.GONE
+        if (!has) return
+        val base = (if (ambientOn()) ambientColor else null) ?: accent
+        val hsv = FloatArray(3)
+        Color.colorToHSV(base, hsv)
+        hsv[1] = hsv[1].coerceAtMost(0.75f)
+        hsv[2] = hsv[2].coerceIn(0.22f, 0.42f)
+        npLyricsCard.background = GradientDrawable().apply {
+            setColor(Color.HSVToColor(hsv))
+            cornerRadius = dp(12).toFloat()
+        }
+        updateNpLyricLine()
+    }
+
     private fun updateNpLyricViews() {
         if (!::npLyricLine.isInitialized) return
-        val has = !npLyrics?.synced.isNullOrEmpty()
-        npLyricLine.visibility = if (has) View.VISIBLE else View.GONE
-        if (::npLyricsCard.isInitialized) {
-            npLyricsCard.visibility = if (has) View.VISIBLE else View.GONE
-        }
-        if (has) updateNpLyricLine()
+        updateNpLyricsCard()
     }
 
     /** Crossfades a Now Playing lyric surface to [newText]
@@ -11142,11 +10838,6 @@ class MainActivity : Activity() {
         // re-asserted on each line change (the change guard above
         // keeps it off the per-tick path).
         setLyricGlow(npLyricLine, 10)
-        if (::npLyricsCardCur.isInitialized) {
-            swapLyricText(npLyricsCardCur, cur, { npLyricFadeCard }, { npLyricFadeCard = it })
-            npLyricsCardNext.text = lines.getOrNull(idx + 1)?.text?.ifEmpty { "♪" } ?: ""
-            setLyricGlow(npLyricsCardCur, 10)
-        }
     }
 
     // ------------------------------------------------- v6.1: lyric glow
@@ -11310,34 +11001,92 @@ class MainActivity : Activity() {
         menuPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = if (glassOn()) GlassBlurDrawable(
-                dp(22).toFloat(), dp(1).toFloat(),
+                dp(28).toFloat(), dp(1).toFloat(),
                 { sheetBlurBmp },
                 { glassTinted(Color.argb(218, 36, 36, 44)) },
                 { Color.argb(80, 255, 255, 255) },
                 highlight = true
-            ) else solidBg(22f, Color.rgb(40, 40, 40))
+            ) else solidBg(28f, Color.rgb(40, 40, 40))
             setPadding(dp(8), dp(10), dp(8), dp(10))
             elevation = dp(16).toFloat()
             isClickable = true // absorb taps; only the dim backdrop dismisses
         }
         menuTitle = label("", 13.5f, white50, boldTf).apply {
             setPadding(dp(14), dp(6), dp(14), dp(8))
-            maxLines = 2
+            maxLines = 3
             ellipsize = TextUtils.TruncateAt.END
         }
+        menuHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(dp(14), dp(6), dp(14), dp(12))
+        }
+        menuHeaderArt = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            roundedClip(this, 6)
+        }
+        menuHeader.addView(menuHeaderArt, LinearLayout.LayoutParams(dp(56), dp(56)))
+        val menuHeaderText = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), 0, 0, 0)
+        }
+        menuHeaderTitle = label("", 17f, Color.WHITE, boldTf).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        menuHeaderArtist = label("", 14f, white55).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        menuHeaderContext = label("", 12.5f, white50).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        menuHeaderText.addView(menuHeaderTitle)
+        menuHeaderText.addView(menuHeaderArtist)
+        menuHeaderText.addView(menuHeaderContext)
+        menuHeader.addView(menuHeaderText, LinearLayout.LayoutParams(0, -2, 1f))
         menuList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        menuScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(menuList, LinearLayout.LayoutParams(-1, -2))
+        }
+        val grabber = View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.argb(90, 255, 255, 255))
+                cornerRadius = dp(999).toFloat()
+            }
+        }
+        val grabLp = LinearLayout.LayoutParams(dp(36), dp(5))
+        grabLp.gravity = Gravity.CENTER_HORIZONTAL
+        grabLp.topMargin = dp(2)
+        grabLp.bottomMargin = dp(8)
+        menuPanel.addView(grabber, grabLp)
+        menuPanel.addView(menuHeader)
         menuPanel.addView(menuTitle)
-        menuPanel.addView(menuList)
+        menuPanel.addView(menuScroll, LinearLayout.LayoutParams(-1, -2))
         val pLp = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
-        pLp.setMargins(dp(12), 0, dp(12), dp(12))
+        pLp.setMargins(dp(10), 0, dp(10), dp(10))
         menuOverlay.addView(menuPanel, pLp)
         root.addView(menuOverlay, FrameLayout.LayoutParams(-1, -1))
     }
 
     /** Bottom-sheet menu used for track actions, the Now Playing
      *  more menu, and the sleep timer picker. */
+    private fun fitMenuHeight(contentDp: Int, resetScroll: Boolean = true) {
+        val cap = (resources.displayMetrics.heightPixels * 0.68f).toInt()
+        val y = if (resetScroll) 0 else menuScroll.scrollY
+        menuScroll.layoutParams = LinearLayout.LayoutParams(
+            -1, minOf(dp(contentDp), cap)
+        )
+        menuScroll.post { menuScroll.scrollTo(0, y) }
+    }
+
     private fun showMenu(title: String?, items: List<Pair<String, () -> Unit>>) {
         ensureOverlays()
+        if (::menuHeader.isInitialized) menuHeader.visibility = View.GONE
+        fitMenuHeight(items.size * 52)
         captureSheetBlur { if (::menuPanel.isInitialized) menuPanel.invalidate() }
         if (title.isNullOrEmpty()) {
             menuTitle.visibility = View.GONE
@@ -11388,39 +11137,219 @@ class MainActivity : Activity() {
         }
     }
 
-    /** The Now Playing ⋯ menu. Radio lives here; sleep timer, artist
-     *  jump and queue actions alongside. */
-    private fun showNpMenu() {
+    private class NpMenuRow(
+        val header: String? = null,
+        val iconRes: Int = 0,
+        val text: String = "",
+        val value: String? = null,
+        val accentIcon: Boolean = false,
+        val stayOpen: Boolean = false,
+        val action: () -> Unit = {}
+    )
+
+    private fun renderNpMenu(animate: Boolean) {
         val t = current ?: return
-        // Adopted menu order (spec §5.2): queue actions early,
-        // navigation mid, sleep timer near the bottom, radio last.
-        val items = mutableListOf<Pair<String, () -> Unit>>()
-        items += "Play Next" to { playNextInsert(t) }
-        items += "Add to Queue" to { appendToQueue(t) }
-        items += "Add to Playlist" to { showAddToPlaylist(t) }
+        ensureOverlays()
+        if (animate) captureSheetBlur { if (::menuPanel.isInitialized) menuPanel.invalidate() }
+        menuTitle.visibility = View.GONE
+        menuHeader.visibility = View.VISIBLE
+        menuHeaderTitle.text = t.title
+        menuHeaderArtist.text = t.artist
+        menuHeaderArtist.visibility = if (t.artist.isEmpty()) View.GONE else View.VISIBLE
+        val contextText = when {
+            npContextName.isNotEmpty() && npContextName != t.artist ->
+                "Playing from " +
+                    (if (npContextKind.isEmpty()) npContextName
+                    else "$npContextKind · $npContextName")
+            else -> ""
+        }
+        menuHeaderContext.text = contextText
+        menuHeaderContext.visibility = if (contextText.isEmpty()) View.GONE else View.VISIBLE
+        ArtworkLoader.load(
+            sizedArtwork(t.artworkSmall, 226), menuHeaderArt,
+            sizedArtwork(t.artworkLarge, 226), dp(112)
+        )
+        val fav = isFavorite(t)
+        val downloaded = Downloads.isDownloaded(this, t)
+        val downloading = Downloads.isActive(t)
+        val sleepArmed = sleepDeadline > System.currentTimeMillis() ||
+            sleepAfterTrack || sleepAfterQueue
+        val sleepValue = when {
+            sleepDeadline > System.currentTimeMillis() ->
+                fmt((sleepDeadline - System.currentTimeMillis()).toInt()) + " left"
+            sleepAfterTrack -> "After track"
+            sleepAfterQueue -> "After queue"
+            else -> "Off"
+        }
+        val rows = mutableListOf<NpMenuRow>()
+        rows += NpMenuRow(header = "TRACK")
+        rows += NpMenuRow(
+            iconRes = if (fav) R.drawable.ic_heart else R.drawable.ic_heart_outline,
+            text = if (fav) "Favorited" else "Favorite",
+            accentIcon = fav,
+            stayOpen = true
+        ) { toggleFavorite() }
+        rows += NpMenuRow(iconRes = R.drawable.ic_add_circle, text = "Add to Playlist") {
+            showAddToPlaylist(t)
+        }
+        rows += NpMenuRow(
+            iconRes = if (downloaded) R.drawable.ic_downloaded else R.drawable.ic_download,
+            text = when {
+                downloading -> "Downloading"
+                downloaded -> "Remove Download"
+                else -> "Download"
+            },
+            value = if (downloaded) "On device" else null,
+            accentIcon = downloaded,
+            stayOpen = downloading
+        ) {
+            if (downloaded) {
+                Downloads.remove(this, t)
+                Toast.makeText(this, "Download removed", Toast.LENGTH_SHORT).show()
+                refreshPlaybackUi()
+            } else {
+                downloadCurrent()
+            }
+        }
+        rows += NpMenuRow(iconRes = R.drawable.ic_share, text = "Share") { shareTrack(t) }
+        rows += NpMenuRow(header = "PLAYBACK")
+        rows += NpMenuRow(
+            iconRes = R.drawable.ic_shuffle,
+            text = "Shuffle",
+            value = if (shuffleOn) "On" else "Off",
+            accentIcon = shuffleOn,
+            stayOpen = true
+        ) { toggleShuffle() }
+        rows += NpMenuRow(
+            iconRes = if (repeatMode == 2) R.drawable.ic_repeat_one else R.drawable.ic_repeat,
+            text = "Repeat",
+            value = when (repeatMode) {
+                1 -> "All"
+                2 -> "One"
+                else -> "Off"
+            },
+            accentIcon = repeatMode > 0,
+            stayOpen = true
+        ) { toggleRepeat() }
+        rows += NpMenuRow(iconRes = R.drawable.ic_queue, text = "View Queue") { showQueue() }
+        rows += NpMenuRow(iconRes = R.drawable.ic_skip_next, text = "Play Next") {
+            playNextInsert(t)
+        }
+        rows += NpMenuRow(iconRes = R.drawable.ic_library, text = "Add to Queue") {
+            appendToQueue(t)
+        }
+        rows += NpMenuRow(
+            iconRes = R.drawable.ic_sleep,
+            text = "Sleep Timer",
+            value = sleepValue,
+            accentIcon = sleepArmed
+        ) { showSleepMenu() }
+        rows += NpMenuRow(iconRes = R.drawable.ic_equalizer, text = "Equalizer") {
+            showEqualizerSheet()
+        }
+        rows += NpMenuRow(header = "LYRICS")
+        rows += NpMenuRow(iconRes = R.drawable.ic_lyrics, text = "Lyrics") { showLyrics() }
+        rows += NpMenuRow(
+            iconRes = R.drawable.ic_wave,
+            text = "Lyric Sync",
+            value = fmtOffset(LyricOffsets.effectiveMs(this, t))
+        ) { showLyricOffsetMenu(t) }
+        rows += NpMenuRow(header = "MORE")
         if (t.artistId != null) {
-            items += "Go to Artist" to {
+            rows += NpMenuRow(iconRes = R.drawable.ic_search, text = "Go to Artist") {
                 hideNowPlaying()
                 showArtist(t.artistId, t.artist, t.artworkLarge)
             }
         }
-        val sleepText = when {
-            sleepDeadline > System.currentTimeMillis() ->
-                "Sleep Timer · " + fmt((sleepDeadline - System.currentTimeMillis()).toInt()) + " left"
-            sleepAfterTrack -> "Sleep Timer · ends after this track"
-            else -> "Sleep Timer"
+        rows += NpMenuRow(iconRes = R.drawable.ic_radio, text = "Start Radio") {
+            startRadioFor(t)
         }
-        items += sleepText to { showSleepMenu() }
-        // Lyric sync offset (0.6.14): its home since the lyrics
-        // page declutter — behind this menu, invisible by
-        // default, still one tap from the player when a track's
-        // lines run early or late.
-        items += "Lyric Sync · ${fmtOffset(LyricOffsets.effectiveMs(this, t))}" to {
-            showLyricOffsetMenu(t)
+        rows += NpMenuRow(iconRes = R.drawable.ic_ambient, text = "Hide This Song") {
+            Presence.hide(this, "song", current)
+            Toast.makeText(this, "This song is hidden from presence", Toast.LENGTH_SHORT).show()
         }
-        items += "Start Radio" to { startRadioFor(t) }
-        val header = if (t.artist.isNotEmpty()) "${t.title}\n${t.artist}" else t.title
-        showMenu(header, items)
+        rows += NpMenuRow(
+            iconRes = R.drawable.ic_glass,
+            text = "Private Session",
+            value = if (Presence.privateSession) "On" else "Off",
+            accentIcon = Presence.privateSession,
+            stayOpen = true
+        ) {
+            if (Presence.privateSession) {
+                Presence.unhide(this)
+                if (isPlayingSafe()) current?.let { Presence.post(this, "playing", it) }
+                Toast.makeText(this, "Private session off", Toast.LENGTH_SHORT).show()
+            } else {
+                Presence.hide(this, "session", current)
+                Toast.makeText(this, "Private session on. Nothing is shared.", Toast.LENGTH_SHORT)
+                    .show()
+            }
+        }
+        menuList.removeAllViews()
+        var heightDp = 0
+        rows.forEach { row ->
+            if (row.header != null) {
+                heightDp += 36
+                menuList.addView(label(row.header, 11f, white50, semiboldTf).apply {
+                    letterSpacing = 0.12f
+                    setPadding(dp(14), dp(16), dp(14), dp(4))
+                })
+            } else {
+                heightDp += 52
+                val line = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(52)
+                    setPadding(dp(14), dp(8), dp(14), dp(8))
+                    isClickable = true
+                    rippleRect()
+                    setOnClickListener {
+                        if (row.stayOpen) {
+                            row.action()
+                            renderNpMenu(animate = false)
+                        } else {
+                            hideMenu()
+                            row.action()
+                        }
+                    }
+                }
+                line.addView(
+                    icon(row.iconRes, if (row.accentIcon) accent else white75),
+                    LinearLayout.LayoutParams(dp(22), dp(22))
+                )
+                val text = label(row.text, 16f, Color.WHITE).apply {
+                    setPadding(dp(14), 0, dp(8), 0)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                line.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+                if (row.value != null) {
+                    line.addView(label(row.value, 14f, if (row.accentIcon) accent else white55))
+                }
+                menuList.addView(line)
+            }
+        }
+        fitMenuHeight(heightDp + 74, resetScroll = animate)
+        menuOverlay.visibility = View.VISIBLE
+        if (!animate) {
+            menuOverlay.alpha = 1f
+            menuPanel.translationY = 0f
+            return
+        }
+        if (springsOff()) {
+            menuOverlay.alpha = 1f
+            menuPanel.translationY = 0f
+            return
+        }
+        menuOverlay.alpha = 0f
+        Springs.alpha(menuOverlay, 1f, 0.9f, 700f, instant = false)
+        menuPanel.translationY = dp(28).toFloat()
+        Springs.translationY(menuPanel, 0f, 0.82f, 620f, instant = false)
+    }
+
+    private fun showNpMenu() {
+        if (current == null) return
+        renderNpMenu(animate = true)
     }
 
     /** The lyric sync offset submenu (0.6.14): ±0.1s fine
@@ -11680,6 +11609,7 @@ class MainActivity : Activity() {
         }
         if (text == lastSleepLabel) return
         lastSleepLabel = text
+        refreshTransportStates()
         if (text.isEmpty()) {
             npSleepLabel.visibility = View.GONE
         } else {
@@ -12144,7 +12074,7 @@ class MainActivity : Activity() {
         row.addView(img, LinearLayout.LayoutParams(dp(52), dp(52)))
         val text = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(13), 0, dp(8), 0)
+            setPadding(dp(12), 0, dp(8), 0)
         }
         text.addView(label(p.name, 16f, Color.WHITE, mediumTf).apply {
             maxLines = 1
@@ -12726,13 +12656,13 @@ class MainActivity : Activity() {
         }
         val img = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            roundedClip(this, 9)
+            roundedClip(this, 7)
         }
-        ArtworkLoader.load(track.artworkSmall ?: track.artworkLarge, img, null, dp(52))
-        row.addView(img, LinearLayout.LayoutParams(dp(52), dp(52)))
+        ArtworkLoader.load(track.artworkSmall ?: track.artworkLarge, img, null, dp(48))
+        row.addView(img, LinearLayout.LayoutParams(dp(48), dp(48)))
         val text = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(13), 0, dp(8), 0)
+            setPadding(dp(12), 0, dp(8), 0)
         }
         text.addView(label(track.title, 16f, Color.WHITE, mediumTf).apply {
             maxLines = 1
@@ -13097,24 +13027,6 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------ downloads glue
 
     private fun refreshDownloadButton() {
-        if (!::npDownloadBtn.isInitialized) return
-        val t = current ?: return
-        val busy = Downloads.isActive(t)
-        if (::npDownloadProgress.isInitialized) {
-            npDownloadProgress.visibility = if (busy) View.VISIBLE else View.GONE
-        }
-        npDownloadBtn.visibility = if (busy) View.INVISIBLE else View.VISIBLE
-        when {
-            busy -> Unit // the ring in the same slot carries this state
-            Downloads.isDownloaded(this, t) -> {
-                npDownloadBtn.setImageResource(R.drawable.ic_downloaded)
-                npDownloadBtn.setColorFilter(accent)
-            }
-            else -> {
-                npDownloadBtn.setImageResource(R.drawable.ic_download)
-                npDownloadBtn.setColorFilter(white75)
-            }
-        }
     }
 
     private fun downloadCurrent() {
@@ -13369,13 +13281,13 @@ class MainActivity : Activity() {
         }
         val img = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            roundedClip(this, 9)
+            roundedClip(this, 7)
         }
-        ArtworkLoader.load(track.artworkSmall ?: track.artworkLarge, img, null, dp(52))
-        row.addView(img, LinearLayout.LayoutParams(dp(52), dp(52)))
+        ArtworkLoader.load(track.artworkSmall ?: track.artworkLarge, img, null, dp(48))
+        row.addView(img, LinearLayout.LayoutParams(dp(48), dp(48)))
         val text = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(13), 0, dp(8), 0)
+            setPadding(dp(12), 0, dp(8), 0)
         }
         text.addView(label(track.title, 16f, Color.WHITE, mediumTf).apply {
             maxLines = 1
@@ -15309,8 +15221,8 @@ class MainActivity : Activity() {
             bLp.marginEnd = dp(10)
             head.addView(backArrowView(), bLp)
         }
-        head.addView(label(title, 32f, Color.WHITE, boldTf).apply {
-            letterSpacing = -0.01f
+        head.addView(label(title, 34f, Color.WHITE, semiboldTf).apply {
+            letterSpacing = -0.02f
         }, LinearLayout.LayoutParams(0, -2, 1f))
         if (showAvatar) {
             // Local profile corner (0.6.4, WS-2): the profile
@@ -15556,10 +15468,12 @@ class MainActivity : Activity() {
     }
 
     private fun sectionTitle(text: String): TextView {
-        val tv = label(text, 21f, Color.WHITE, boldTf)
+        val tv = label(text, 22f, Color.WHITE, semiboldTf).apply {
+            letterSpacing = -0.01f
+        }
         val lp = LinearLayout.LayoutParams(-1, -2)
-        lp.topMargin = dp(24)
-        lp.bottomMargin = dp(6)
+        lp.topMargin = dp(28)
+        lp.bottomMargin = dp(10)
         tv.layoutParams = lp
         return tv
     }
