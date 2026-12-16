@@ -92,6 +92,17 @@ dependencies {
     // breathing and press feedback (see Motion.kt). Library
     // only — it adds no permissions and no components.
     implementation("androidx.dynamicanimation:dynamicanimation:1.0.0")
+    // Third-party foundation (0.6.38, Arzu directive): Coil 3
+    // artwork with disk cache, OkHttp transport, coroutines,
+    // AndroidX Palette ambient colors, kotlinx.serialization.
+    // All Apache-2.0. Coil's OkHttp client carries the artwork
+    // SSRF guard as a network interceptor (see ArtworkLoader).
+    implementation("io.coil-kt.coil3:coil:3.0.4")
+    implementation("io.coil-kt.coil3:coil-network-okhttp:3.0.4")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+    implementation("androidx.palette:palette:1.0.0")
     // Media3 ExoPlayer: googlevideo stream URLs are bound to the
     // client that requested them, so playback must send the SAME
     // User-Agent as the Innertube context that produced the URL.

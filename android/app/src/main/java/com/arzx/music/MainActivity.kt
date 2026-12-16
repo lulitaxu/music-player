@@ -66,6 +66,16 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.palette.graphics.Palette
+import coil3.ImageLoader
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.asDrawable
+import coil3.request.ImageRequest
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okio.Path.Companion.toOkioPath
 import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.ref.WeakReference
@@ -162,6 +172,55 @@ object ArtworkLoader {
 
     @Volatile
     var dataSaver: Boolean = false
+
+    @Volatile
+    private var coil: ImageLoader? = null
+
+    /** Coil 3 loader (0.6.38): disk-cached artwork, the thing
+     *  the hand-rolled loader never had. The OkHttp client
+     *  carries the same SSRF guard downloadBytes enforces:
+     *  https only, no private/loopback/link-local host on ANY
+     *  hop (network interceptor runs per redirect), 8MB cap. */
+    fun coilLoader(): ImageLoader? {
+        coil?.let { return it }
+        val ctx = appContext ?: return null
+        val guard = Interceptor { chain ->
+            val req = chain.request()
+            if (req.url.scheme != "https") throw java.io.IOException("https only")
+            val addrs = java.net.InetAddress.getAllByName(req.url.host)
+            if (addrs.isEmpty() || addrs.any {
+                    it.isLoopbackAddress || it.isLinkLocalAddress || it.isSiteLocalAddress
+                }
+            ) throw java.io.IOException("private host refused")
+            val resp = chain.proceed(
+                req.newBuilder().header("User-Agent", "arzxsh (Android)").build()
+            )
+            val len = resp.body?.contentLength() ?: -1L
+            if (len > MAX_ART_BYTES) {
+                resp.close()
+                throw java.io.IOException("artwork too large")
+            }
+            resp
+        }
+        val client = OkHttpClient.Builder()
+            .addNetworkInterceptor(guard)
+            .followSslRedirects(false)
+            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        val loader = ImageLoader.Builder(ctx)
+            .components { add(OkHttpNetworkFetcherFactory(callFactory = { client })) }
+            .memoryCache { MemoryCache.Builder().maxSizePercent(ctx, 0.15).build() }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(ctx.cacheDir.resolve("artwork").toOkioPath())
+                    .maxSizeBytes(64L * 1024 * 1024)
+                    .build()
+            }
+            .build()
+        coil = loader
+        return loader
+    }
 
     fun sized(url: String?, width: Int): String? {
         if (url == null) return null
@@ -260,6 +319,8 @@ object ArtworkLoader {
     fun clearCache() {
         cache.evictAll()
         bytesCache.evictAll()
+        coil?.memoryCache?.clear()
+        coil?.diskCache?.clear()
     }
 
     /** Decode bucket (long-edge px) for a requested display size. */
@@ -372,6 +433,42 @@ object ArtworkLoader {
                     }
                 }
             }
+        }
+        val loader = if (fetch.startsWith("https://")) coilLoader() else null
+        if (loader != null) {
+            val request = ImageRequest.Builder(into.context)
+                .data(fetch)
+                .size(bucket, bucket)
+                .target(
+                    onSuccess = { image ->
+                        if (into.tag == key) {
+                            val tooSmall = targetPx > 512 &&
+                                maxOf(image.width, image.height) < targetPx * 3 / 5
+                            if (tooSmall && !fetchFallback.isNullOrEmpty() &&
+                                fetchFallback != fetch
+                            ) {
+                                load(fetchFallback, into, null, targetPx, onReady)
+                            } else {
+                                into.setImageDrawable(
+                                    image.asDrawable(into.context.resources)
+                                )
+                                onReady?.invoke()
+                            }
+                        }
+                    },
+                    onError = {
+                        if (into.tag == key) {
+                            if (!fetchFallback.isNullOrEmpty() && fetchFallback != fetch) {
+                                load(fetchFallback, into, null, targetPx, onReady)
+                            } else {
+                                healFailed()
+                            }
+                        }
+                    }
+                )
+                .build()
+            loader.enqueue(request)
+            return
         }
         decodeShared(fetch, bucket, exec) { bmp ->
             val tooSmall = bmp != null && targetPx > 512 &&
@@ -534,73 +631,49 @@ object ArtworkLoader {
      *  or, for monochrome art, the primary's hue rotated 40°
      *  and deepened, so the gradient still has two voices. */
     private fun paletteColors(bmp: Bitmap): Pair<Int, Int>? {
-        val buckets = hueBuckets(bmp)
-        var best = -1
-        var bestW = 0f
-        for (i in buckets.indices) {
-            if (buckets[i] > bestW) {
-                bestW = buckets[i]
-                best = i
-            }
+        val palette = try {
+            Palette.from(bmp).maximumColorCount(16).generate()
+        } catch (_: Throwable) {
+            return null
         }
-        if (best < 0) return null
-        var second = -1
-        var secondW = 0f
-        for (i in buckets.indices) {
-            if (i == best) continue
-            val dist = minOf(
-                kotlin.math.abs(i - best), 36 - kotlin.math.abs(i - best)
-            )
-            if (dist >= 5 && buckets[i] > secondW) {
-                secondW = buckets[i]
-                second = i
-            }
-        }
-        val primary = Color.HSVToColor(floatArrayOf(best * 10f + 5f, 0.66f, 0.50f))
-        val secondary = if (second >= 0 && secondW > bestW * 0.12f) {
-            Color.HSVToColor(floatArrayOf(second * 10f + 5f, 0.60f, 0.34f))
+        val primarySwatch = palette.vibrantSwatch ?: palette.dominantSwatch ?: return null
+        val primary = deepened(primarySwatch.rgb, 0.66f, 0.50f)
+        val secondSwatch = listOfNotNull(
+            palette.lightVibrantSwatch, palette.darkVibrantSwatch,
+            palette.mutedSwatch, palette.dominantSwatch
+        ).firstOrNull { hueDistance(it.rgb, primarySwatch.rgb) >= 50f }
+        val secondary = if (secondSwatch != null) {
+            deepened(secondSwatch.rgb, 0.60f, 0.34f)
         } else {
-            Color.HSVToColor(floatArrayOf(best * 10f + 45f, 0.58f, 0.30f))
+            val hsv = FloatArray(3)
+            Color.colorToHSV(primarySwatch.rgb, hsv)
+            Color.HSVToColor(floatArrayOf(hsv[0] + 45f, 0.58f, 0.30f))
         }
         return primary to secondary
     }
 
-    /** Saturation/value-weighted hue histogram over the bitmap:
-     *  near-gray and near-black/white pixels are ignored, the
-     *  winning hue bucket is re-emitted at a fixed deep, saturated
-     *  value so the glow reads as "the artwork's color, darkened"
-     *  (the inspo's indigo wash) under white text. */
-    private fun dominantVibrant(bmp: Bitmap): Int? {
-        val w = bmp.width
-        val h = bmp.height
-        if (w <= 0 || h <= 0) return null
-        val buckets = FloatArray(36)
+    private fun hueDistance(a: Int, b: Int): Float {
+        val ha = FloatArray(3); val hb = FloatArray(3)
+        Color.colorToHSV(a, ha); Color.colorToHSV(b, hb)
+        val d = kotlin.math.abs(ha[0] - hb[0]) % 360f
+        return minOf(d, 360f - d)
+    }
+
+    private fun deepened(color: Int, sat: Float, value: Float): Int {
         val hsv = FloatArray(3)
-        var x = 0
-        while (x < w) {
-            var y = 0
-            while (y < h) {
-                Color.colorToHSV(bmp.getPixel(x, y), hsv)
-                val s = hsv[1]
-                val v = hsv[2]
-                if (s >= 0.25f && v >= 0.12f && v <= 0.95f) {
-                    val b = (hsv[0] / 10f).toInt().coerceIn(0, 35)
-                    buckets[b] += s * v
-                }
-                y += 4
-            }
-            x += 4
+        Color.colorToHSV(color, hsv)
+        return Color.HSVToColor(floatArrayOf(hsv[0], sat, value))
+    }
+
+    private fun dominantVibrant(bmp: Bitmap): Int? {
+        if (bmp.width <= 0 || bmp.height <= 0) return null
+        val palette = try {
+            Palette.from(bmp).maximumColorCount(16).generate()
+        } catch (_: Throwable) {
+            return null
         }
-        var best = -1
-        var bestW = 0f
-        for (i in buckets.indices) {
-            if (buckets[i] > bestW) {
-                bestW = buckets[i]
-                best = i
-            }
-        }
-        if (best < 0) return null
-        return Color.HSVToColor(floatArrayOf(best * 10f + 5f, 0.62f, 0.42f))
+        val swatch = palette.vibrantSwatch ?: palette.dominantSwatch ?: return null
+        return deepened(swatch.rgb, 0.62f, 0.42f)
     }
 
     /** Hard cap on one artwork response (0.6.13): cover art is
@@ -5716,6 +5789,16 @@ class MainActivity : Activity() {
                 "in the floating chrome is vendored from this project.\n" +
                 "Source: github.com/Kyant0/AndroidLiquidGlass\n" +
                 "Full license text: apache.org/licenses/LICENSE-2.0",
+            first = false
+        )
+        block(
+            "Coil, OkHttp, Palette, coroutines, serialization",
+            "Artwork loading and disk cache by Coil (coil-kt), HTTP transport by OkHttp " +
+                "(Square), ambient colors by AndroidX Palette, concurrency and JSON by " +
+                "JetBrains kotlinx. All licensed under the Apache License, Version 2.0.\n" +
+                "Sources: github.com/coil-kt/coil, github.com/square/okhttp, " +
+                "developer.android.com/jetpack/androidx, github.com/Kotlin/kotlinx.coroutines, " +
+                "github.com/Kotlin/kotlinx.serialization",
             first = false
         )
         block(
