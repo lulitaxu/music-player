@@ -2472,8 +2472,8 @@ class MainActivity : Activity() {
             // the chrome itself now shows which theme you picked.
             // Inactive stays #B3B3B3.
             if (tabName == name) {
-                iv.setColorFilter(accent)
-                tv.setTextColor(accent)
+                iv.setColorFilter(Color.WHITE)
+                tv.setTextColor(Color.WHITE)
                 // Refined selection (0.6.15): the active label
                 // steps up a weight and the dot bead appears —
                 // glyph, label and bead all carry the accent.
@@ -15104,7 +15104,7 @@ class MainActivity : Activity() {
             for (height in listOf(6, 12, 16, 9)) {
                 val bar = View(this@MainActivity).apply {
                     background = GradientDrawable().apply {
-                        setColor(accent)
+                        setColor(Color.argb(217, 255, 255, 255))
                         cornerRadius = dp(2).toFloat()
                     }
                     layoutParams = LinearLayout.LayoutParams(dp(4), dp(height)).apply {

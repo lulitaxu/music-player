@@ -57,6 +57,11 @@
     <content_attribute id="social-contacts">none</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.6.39" date="2026-12-16">
+      <description>
+        <p>Icon fix: the Material Symbols icons shipped in 0.6.38 were translated off-canvas and rendered blank, leaving Now Playing with an empty play button and missing transport controls. All 22 icons now render. Selected tab and the mini-player visualizer are white instead of accent red.</p>
+      </description>
+    </release>
     <release version="0.6.38" date="2026-12-16">
       <description>
         <p>Third-party foundations: artwork now loads through Coil 3 with a 64MB disk cache (instant art on repeat, less data), ambient colors come from AndroidX Palette, and core icons are Material Symbols Rounded. OkHttp, coroutines and kotlinx.serialization join the stack, all Apache-2.0, with the artwork SSRF guard kept as an OkHttp interceptor.</p>
