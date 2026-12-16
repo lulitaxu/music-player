@@ -1,10 +1,9 @@
+<!-- Material Symbols Rounded (Google, Apache-2.0): https://github.com/google/material-design-icons -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
-    android:viewportWidth="24" android:viewportHeight="24">
-    <!-- Playing Next: list lines with a play triangle on the last
-         line, the standard queue glyph. -->
-    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="2" android:strokeLineCap="round"
-        android:pathData="M4,6.5h13M4,11h13M4,15.5h7.5"/>
+    android:viewportWidth="960" android:viewportHeight="960">
+    <group android:translateY="-960">
     <path android:fillColor="#FFFFFF"
-        android:pathData="M15,13.6l5.2,3 -5.2,3z"/>
+        android:pathData="M640-160q-50 0-85-35t-35-85q0-50 35-85t85-35q11 0 21 1.5t19 6.5v-288q0-17 11.5-28.5T720-720h120q17 0 28.5 11.5T880-680q0 17-11.5 28.5T840-640h-80v360q0 50-35 85t-85 35ZM160-320q-17 0-28.5-11.5T120-360q0-17 11.5-28.5T160-400h240q17 0 28.5 11.5T440-360q0 17-11.5 28.5T400-320H160Zm0-160q-17 0-28.5-11.5T120-520q0-17 11.5-28.5T160-560h400q17 0 28.5 11.5T600-520q0 17-11.5 28.5T560-480H160Zm0-160q-17 0-28.5-11.5T120-680q0-17 11.5-28.5T160-720h400q17 0 28.5 11.5T600-680q0 17-11.5 28.5T560-640H160Z"/>
+    </group>
 </vector>

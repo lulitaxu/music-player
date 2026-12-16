@@ -5802,6 +5802,13 @@ class MainActivity : Activity() {
             first = false
         )
         block(
+            "Material Symbols icons",
+            "Core icons are Material Symbols Rounded by Google, licensed under the " +
+                "Apache License, Version 2.0.\n" +
+                "Source: github.com/google/material-design-icons",
+            first = false
+        )
+        block(
             "Trademarks",
             "YouTube and YouTube Music are trademarks of Google LLC. " +
                 "Audius is a trademark of Audius, Inc. arzxsh is not affiliated with or endorsed by either.",
