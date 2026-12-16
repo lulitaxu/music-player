@@ -37,8 +37,8 @@ android {
         applicationId = "com.arzx.music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 39
-        versionName = "0.6.34"
+        versionCode = 40
+        versionName = "0.6.35"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

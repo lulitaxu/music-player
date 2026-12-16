@@ -57,6 +57,11 @@
     <content_attribute id="social-contacts">none</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.6.35" date="2026-12-16">
+      <description>
+        <p>A fresh coat of paint: floating glass mini player and tab bar, larger titles, and a rebuilt Now Playing screen with cover-colour gradient, big artwork, and a clean grouped menu for everything secondary. Lyrics now live in their own card under the player.</p>
+      </description>
+    </release>
     <release version="0.6.34" date="2026-12-12">
       <description>
         <p>Security fixes: the command-line app no longer sends the local backend token to artwork servers or to an unverified local process, track ids are strictly validated before download or analysis, audio streams cannot masquerade as web pages on the player origin, and the presence bridge only reaches loopback and private-network addresses. Instagram presence now deletes its music note when playback pauses, stops or closes, and reposts on resume.</p>
