@@ -57,6 +57,11 @@
     <content_attribute id="social-contacts">none</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.6.38" date="2026-12-16">
+      <description>
+        <p>Third-party foundations: artwork now loads through Coil 3 with a 64MB disk cache (instant art on repeat, less data), ambient colors come from AndroidX Palette, and core icons are Material Symbols Rounded. OkHttp, coroutines and kotlinx.serialization join the stack, all Apache-2.0, with the artwork SSRF guard kept as an OkHttp interceptor.</p>
+      </description>
+    </release>
     <release version="0.6.37" date="2026-12-16">
       <description>
         <p>Glass that reads as glass: the floating chrome now uses the AndroidLiquidGlass lens shader by Kyant (Apache-2.0) with lighter tint, a bright specular rim and stronger edge refraction. The selected tab pill is brighter, content fades out under the tab bar instead of peeking as a strip, and Home sits on an ambient gradient instead of a flat fill.</p>
