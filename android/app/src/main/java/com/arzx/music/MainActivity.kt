@@ -1910,7 +1910,16 @@ class MainActivity : Activity() {
         if (::bottomBar.isInitialized) {
             bottomBar.viewTreeObserver.removeOnGlobalLayoutListener(shellLayoutListener)
         }
-        val root = FrameLayout(this).apply { setBackgroundColor(bgColor) }
+        val root = FrameLayout(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(
+                    tintWithAccent(Color.rgb(44, 36, 36), 0.30f),
+                    bgColor,
+                    Color.rgb(9, 9, 11)
+                )
+            )
+        }
         // System bars wear the theme too (0.6.15): onCreate set
         // them once, but a live accent change rebuilds every
         // surface EXCEPT the window's — the body went green
@@ -1975,12 +1984,17 @@ class MainActivity : Activity() {
             background = if (glassOn()) GlassBlurDrawable(
                 dp(26).toFloat(), dp(1).toFloat(),
                 { chromeBlurBmp },
-                { glassTinted(Color.argb(148, 34, 34, 40)) },
-                { Color.argb(72, 255, 255, 255) },
+                { glassTinted(Color.argb(88, 20, 20, 26)) },
+                { Color.argb(150, 255, 255, 255) },
                 highlight = true
             ).also { miniGlass = it } else solidBg(26f, surface2)
             setPadding(dp(10), dp(10), dp(14), dp(10))
             elevation = dp(12).toFloat()
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(26).toFloat())
+                }
+            }
             setOnClickListener { if (current != null) showNowPlaying() }
         }
         miniArtwork = ImageView(this).apply {
@@ -2094,12 +2108,17 @@ class MainActivity : Activity() {
             // (aligned by window coordinates, so the two read as
             // one pane), under a slightly lighter tint.
             elevation = dp(14).toFloat()
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(32).toFloat())
+                }
+            }
             if (glassOn()) {
                 background = GlassBlurDrawable(
                     dp(32).toFloat(), dp(1).toFloat(),
                     { chromeBlurBmp },
-                    { glassTinted(Color.argb(138, 30, 30, 36)) },
-                    { Color.argb(48, 255, 255, 255) },
+                    { glassTinted(Color.argb(80, 18, 18, 24)) },
+                    { Color.argb(140, 255, 255, 255) },
                     highlight = true
                 )
             } else {
@@ -2121,8 +2140,8 @@ class MainActivity : Activity() {
             background = if (glassOn()) GlassBlurDrawable(
                 dp(26).toFloat(), dp(1).toFloat(),
                 { chromeBlurBmp },
-                { Color.argb(52, 255, 255, 255) },
-                { Color.argb(110, 255, 255, 255) },
+                { Color.argb(96, 255, 255, 255) },
+                { Color.argb(190, 255, 255, 255) },
                 highlight = true
             ) else GradientDrawable().apply {
                 setColor(Color.argb(38, 255, 255, 255))
@@ -2221,6 +2240,18 @@ class MainActivity : Activity() {
         bottomBar.addView(nav, navLp)
         val barLp = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
         barLp.setMargins(dp(12), 0, dp(12), dp(10))
+        val bottomFade = View(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.TRANSPARENT, Color.argb(238, 10, 10, 12))
+            )
+            isClickable = false
+            isFocusable = false
+        }
+        root.addView(
+            bottomFade,
+            FrameLayout.LayoutParams(-1, dp(200), Gravity.BOTTOM)
+        )
         root.addView(bottomBar, barLp)
 
         // Branded refresh chip (0.6.14): parked above the top
@@ -2269,7 +2300,7 @@ class MainActivity : Activity() {
         bottomBar.post { fitContentPadding() }
         // 0.6.9 glass: register the blurred chrome surfaces and
         // take the first snapshot once the shell is laid out.
-        chromeBlurViews = if (glassOn()) listOf(mini, nav) else emptyList()
+        chromeBlurViews = if (glassOn()) listOf(mini, nav, pill) else emptyList()
         bottomBar.post { refreshChromeBlur() }
     }
 
@@ -5676,6 +5707,15 @@ class MainActivity : Activity() {
                 "bundled typeface (Regular / Medium / SemiBold / Bold), fetched from the " +
                 "google/fonts repository.\n" +
                 "License: scripts.sil.org/OFL",
+            first = false
+        )
+        block(
+            "AndroidLiquidGlass (Backdrop)",
+            "Copyright 2025 Kyant. Licensed under the Apache License, Version 2.0. " +
+                "The liquid-glass lens shader (rounded-rect SDF refraction and dispersion) " +
+                "in the floating chrome is vendored from this project.\n" +
+                "Source: github.com/Kyant0/AndroidLiquidGlass\n" +
+                "Full license text: apache.org/licenses/LICENSE-2.0",
             first = false
         )
         block(

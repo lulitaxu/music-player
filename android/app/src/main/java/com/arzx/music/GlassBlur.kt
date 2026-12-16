@@ -202,7 +202,7 @@ class GlassBlurDrawable(
             paint.reset()
             paint.shader = LinearGradient(
                 0f, bf.top, 0f, bf.top + bf.height() * 0.45f,
-                Color.argb(38, 255, 255, 255), Color.TRANSPARENT,
+                Color.argb(78, 255, 255, 255), Color.TRANSPARENT,
                 Shader.TileMode.CLAMP
             )
             paint.alpha = drawableAlpha
@@ -238,8 +238,8 @@ class GlassBlurDrawable(
             paint.strokeWidth = strokeWidthPx
             paint.shader = LinearGradient(
                 0f, bf.top, 0f, bf.bottom,
-                Color.argb(150, 255, 255, 255),
-                Color.argb(28, 255, 255, 255),
+                Color.argb(225, 255, 255, 255),
+                Color.argb(70, 255, 255, 255),
                 Shader.TileMode.CLAMP
             )
             paint.alpha = drawableAlpha
@@ -272,6 +272,18 @@ class GlassBlurDrawable(
         private val saturationFilter: ColorFilter =
             ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(1.35f) })
 
+        // Lens SDF, circleMap refraction and dispersion below are
+        // vendored from Kyant0/AndroidLiquidGlass (Backdrop),
+        // Copyright 2025 Kyant, Apache-2.0:
+        // https://github.com/Kyant0/AndroidLiquidGlass
+        // backdrop/src/commonMain/kotlin/com/kyant/backdrop/internal/Shaders.kt
+        // Material recipe follows their LiquidBottomTabs catalog
+        // component: vibrancy, blur, lens(24dp, 24dp), surface
+        // 0x121212 at 0.4 alpha. Tint, rim and press layers are ours.
+        // The library itself is Compose Multiplatform and needs the
+        // background recorded inside Compose; arzxsh chrome is Views
+        // over a Views scroll tree, so embedding it would sample an
+        // empty backdrop. Vendoring the shader is the honest port.
         private const val AGSL = """
 uniform shader content;
 uniform float2 size;
@@ -282,55 +294,92 @@ uniform float press;
 uniform float2 pressPos;
 uniform float alphaMul;
 
+float sdRoundedRect(float2 coord, float2 halfSize, float radius) {
+    float2 cornerCoord = abs(coord) - (halfSize - float2(radius));
+    float outside = length(max(cornerCoord, 0.0)) - radius;
+    float inside = min(max(cornerCoord.x, cornerCoord.y), 0.0);
+    return outside + inside;
+}
+
+float2 gradSdRoundedRect(float2 coord, float2 halfSize, float radius) {
+    float2 cornerCoord = abs(coord) - (halfSize - float2(radius));
+    if (cornerCoord.x >= 0.0 || cornerCoord.y >= 0.0) {
+        return sign(coord) * normalize(max(cornerCoord, 0.0));
+    } else {
+        float gradX = step(cornerCoord.y, cornerCoord.x);
+        return sign(coord) * float2(gradX, 1.0 - gradX);
+    }
+}
+
+float circleMap(float x) {
+    return 1.0 - sqrt(1.0 - x * x);
+}
+
 half3 frost(float2 p) {
     half3 c = content.eval(p).rgb;
-    c += content.eval(p + float2(7.0, 0.0)).rgb;
-    c += content.eval(p - float2(7.0, 0.0)).rgb;
-    c += content.eval(p + float2(0.0, 7.0)).rgb;
-    c += content.eval(p - float2(0.0, 7.0)).rgb;
+    c += content.eval(p + float2(9.0, 0.0)).rgb;
+    c += content.eval(p - float2(9.0, 0.0)).rgb;
+    c += content.eval(p + float2(0.0, 9.0)).rgb;
+    c += content.eval(p - float2(0.0, 9.0)).rgb;
     return c * 0.2;
 }
 
 half4 main(float2 coord) {
     float2 halfSize = size * 0.5;
-    float2 p = coord - halfSize;
-    float2 inner = clamp(p, -(halfSize - radius), halfSize - radius);
-    float2 diff = p - inner;
-    float dl = length(diff);
-    float d = dl - radius;
-    float2 n = dl > 0.001 ? diff / dl : float2(0.0, -1.0);
+    float2 centeredCoord = coord - halfSize;
+    float sd = sdRoundedRect(centeredCoord, halfSize, radius);
+    float refractionHeight = halfSize.y * 1.5;
+    float refractionAmount = -(halfSize.y * 1.5) * (1.0 + 0.45 * press);
 
-    float band = min(30.0, halfSize.y);
-    float t = clamp(1.0 + d / band, 0.0, 1.0);
-    float lens = t * t * (3.0 - 2.0 * t);
-    float bend = lens * (13.0 + 11.0 * press);
-    float2 sampleCoord = coord - n * bend;
-    sampleCoord = halfSize + (sampleCoord - halfSize) * (1.0 - 0.018 - 0.02 * press);
-
-    float ca = lens * (1.6 + 1.4 * press);
     half3 col;
-    col.r = frost(sampleCoord + n * ca).r;
-    col.g = frost(sampleCoord).g;
-    col.b = frost(sampleCoord - n * ca).b;
+    if (-sd >= refractionHeight) {
+        col = frost(coord);
+    } else {
+        float d = circleMap(1.0 - -min(sd, 0.0) / refractionHeight) * refractionAmount;
+        float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
+        float2 grad = normalize(gradSdRoundedRect(centeredCoord, halfSize, gradRadius));
+        float2 refractedCoord = coord + d * grad;
+        float dispersionIntensity = (centeredCoord.x * centeredCoord.y) / (halfSize.x * halfSize.y);
+        float2 dispersedCoord = d * grad * dispersionIntensity;
+        col = half3(0.0);
+        half3 red = frost(refractedCoord + dispersedCoord);
+        col.r += red.r / 3.5;
+        half3 orange = frost(refractedCoord + dispersedCoord * (2.0 / 3.0));
+        col.r += orange.r / 3.5;
+        col.g += orange.g / 7.0;
+        half3 yellow = frost(refractedCoord + dispersedCoord * (1.0 / 3.0));
+        col.r += yellow.r / 3.5;
+        col.g += yellow.g / 3.5;
+        half3 green = frost(refractedCoord);
+        col.g += green.g / 3.5;
+        half3 cyan = frost(refractedCoord - dispersedCoord * (1.0 / 3.0));
+        col.g += cyan.g / 3.5;
+        col.b += cyan.b / 3.0;
+        half3 blue = frost(refractedCoord - dispersedCoord * (2.0 / 3.0));
+        col.b += blue.b / 3.0;
+        half3 purple = frost(refractedCoord - dispersedCoord);
+        col.r += purple.r / 7.0;
+        col.b += purple.b / 3.0;
+    }
 
     half lum = dot(col, half3(0.2126, 0.7152, 0.0722));
-    col = mix(half3(lum), col, 1.32);
-
+    col = mix(half3(lum), col, 1.5);
     col = mix(col, half3(tint.rgb), tint.a);
+    col += half3(1.0) * (0.5 - coord.y / size.y) * 0.11;
+    col = col * 1.05 + half3(0.015);
 
-    float rim = smoothstep(-2.2, 0.0, d);
-    float facing = clamp(dot(n, normalize(float2(-0.35, -1.0))), 0.0, 1.0);
+    float2 grad = gradSdRoundedRect(centeredCoord, halfSize, min(radius * 1.5, min(halfSize.x, halfSize.y)));
+    float rim = smoothstep(-3.6, 0.0, sd);
+    float facing = clamp(dot(grad, normalize(float2(-0.35, -1.0))), 0.0, 1.0);
     float spec = pow(facing, 2.4) * rim;
-    col += half3(1.0) * spec * (0.34 + 0.30 * press);
-
-    float innerGlow = smoothstep(-14.0, -1.0, d) * (1.0 - rim);
-    col += half3(1.0) * innerGlow * clamp(-n.y, 0.0, 1.0) * 0.10;
-    col -= half3(1.0) * innerGlow * clamp(n.y, 0.0, 1.0) * 0.10;
-
+    col += half3(1.0) * spec * (0.72 + 0.38 * press);
+    col += half3(1.0) * rim * 0.20;
+    float innerGlow = smoothstep(-14.0, -1.0, sd) * (1.0 - rim);
+    col += half3(1.0) * innerGlow * clamp(-grad.y, 0.0, 1.0) * 0.20;
+    col -= half3(1.0) * innerGlow * clamp(grad.y, 0.0, 1.0) * 0.14;
     float pd = length(coord - pressPos);
     float glow = exp(-pd * pd / (halfSize.y * halfSize.y * 3.2)) * press;
     col += half3(1.0) * glow * 0.13;
-
     col = mix(col, half3(stroke.rgb), stroke.a * rim * 0.85);
     return half4(col, 1.0) * alphaMul;
 }
@@ -349,7 +398,7 @@ object GlassCapture {
 
     fun captureRaw(source: View): Bitmap? {
         if (source.width <= 0 || source.height <= 0) return null
-        val w = 160
+        val w = 192
         val scale = w.toFloat() / source.width
         val h = max(1, (source.height * scale).toInt())
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -362,7 +411,7 @@ object GlassCapture {
     fun blur(raw: Bitmap): Bitmap {
         var bmp = raw
         repeat(3) {
-            val next = boxBlur(bmp, 4)
+            val next = boxBlur(bmp, 3)
             if (next !== bmp) bmp.recycle()
             bmp = next
         }
