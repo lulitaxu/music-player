@@ -803,3 +803,33 @@ body.buffering #playBtn, body.buffering #npPlay { animation: bufPulse 0.9s ease-
   font-size: 12px; font-weight: 650; color: var(--text);
   background: rgba(255, 255, 255, 0.1); border-radius: 999px; padding: 4px 11px;
 }
+
+#rail, #sidebar, #player, #playError {
+  backdrop-filter: blur(22px) saturate(1.45);
+  backdrop-filter: url("#glass-refraction") blur(14px) saturate(1.5) brightness(1.06);
+  box-shadow: var(--shadow-panel), inset 0 1px 0 rgba(255,255,255,0.28), inset 0 -1px 0 rgba(255,255,255,0.07), inset 1px 0 0 rgba(255,255,255,0.10), inset -1px 0 0 rgba(255,255,255,0.10);
+  border: 1px solid rgba(255,255,255,0.10);
+}
+#main {
+  backdrop-filter: blur(26px) saturate(1.35);
+  backdrop-filter: url("#glass-refraction") blur(18px) saturate(1.4);
+  box-shadow: var(--shadow-panel), inset 0 1px 0 rgba(255,255,255,0.16);
+}
+.rail-item, .icon-btn, .play-btn, .side-link, .side-recent {
+  transition: background-color 0.18s ease, color 0.18s ease, transform 0.45s cubic-bezier(0.34, 1.8, 0.4, 1);
+}
+.rail-item:active, .icon-btn:active { transform: scale(0.90); }
+#player:active { }
+.player-track { box-shadow: inset 0 1px 0 rgba(255,255,255,0.20), inset 0 -1px 0 rgba(0,0,0,0.25); }
+body.lowfx #rail, body.lowfx #sidebar, body.lowfx #main, body.lowfx #player {
+  backdrop-filter: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rail-item, .icon-btn, .play-btn, .side-link, .side-recent { transition: none; }
+}
+
+html { -webkit-tap-highlight-color: transparent; }
+button { touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+@media (hover: none) {
+  .rail-item:hover, .icon-btn:hover, .side-link:hover, .side-recent:hover { background: transparent; }
+}

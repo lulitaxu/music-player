@@ -1598,6 +1598,10 @@ class MainActivity : Activity() {
     private val tabViews = mutableMapOf<String, Triple<LinearLayout, ImageView, TextView>>()
     /** Selected-tab dot indicators (0.6.15), keyed like [tabViews]. */
     private val tabDots = mutableMapOf<String, View>()
+    private var tabPill: View? = null
+    private var tabBarView: View? = null
+    private val tabOrder = listOf("Home", "Search", "Library", "Downloads", "Settings")
+    private var miniGlass: GlassBlurDrawable? = null
     private val categoryArtViews = mutableListOf<ImageView>()
 
     // ---- v6 Spotify palette (replaces the Apple-Music red era) ----
@@ -1971,10 +1975,10 @@ class MainActivity : Activity() {
             background = if (glassOn()) GlassBlurDrawable(
                 dp(26).toFloat(), dp(1).toFloat(),
                 { chromeBlurBmp },
-                { glassTinted(Color.argb(205, 34, 34, 40)) },
+                { glassTinted(Color.argb(148, 34, 34, 40)) },
                 { Color.argb(72, 255, 255, 255) },
                 highlight = true
-            ) else solidBg(26f, surface2)
+            ).also { miniGlass = it } else solidBg(26f, surface2)
             setPadding(dp(10), dp(10), dp(14), dp(10))
             elevation = dp(12).toFloat()
             setOnClickListener { if (current != null) showNowPlaying() }
@@ -1995,7 +1999,7 @@ class MainActivity : Activity() {
         mini.addView(miniText, LinearLayout.LayoutParams(0, -2, 1f))
         miniPlayButton = icon(R.drawable.ic_play, Color.WHITE).apply {
             contentDescription = "Play"
-            setOnClickListener { togglePlayback() }
+            setOnClickListener { tick(this); togglePlayback() }
         }
         mini.addView(miniPlayButton, LinearLayout.LayoutParams(dp(38), dp(38)))
         miniNextButton = icon(R.drawable.ic_next, Color.WHITE).apply {
@@ -2022,9 +2026,18 @@ class MainActivity : Activity() {
             when (e.action) {
                 android.view.MotionEvent.ACTION_DOWN -> {
                     miniDownX = e.x
+                    miniGlass?.onPress(e.x, e.y)
+                    Springs.scale(mini, 0.982f, 0.72f, 900f, instant = springsOff())
+                    false
+                }
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    miniGlass?.onRelease()
+                    Springs.scale(mini, 1f, 0.62f, 900f, instant = springsOff())
                     false
                 }
                 android.view.MotionEvent.ACTION_UP -> {
+                    miniGlass?.onRelease()
+                    Springs.scale(mini, 1f, 0.62f, 900f, instant = springsOff())
                     val dx = e.x - miniDownX
                     when {
                         dx < -dp(48) -> {
@@ -2075,9 +2088,8 @@ class MainActivity : Activity() {
 
         // ---- flat black tab bar (Spotify inspo) ----
         // 0.6.1: translucent glass-dark while glass is on.
-        val nav = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+        val nav = FrameLayout(this).apply {
+            tabBarView = this
             // 0.6.9: the same blurred snapshot as the bottom bar
             // (aligned by window coordinates, so the two read as
             // one pane), under a slightly lighter tint.
@@ -2086,7 +2098,7 @@ class MainActivity : Activity() {
                 background = GlassBlurDrawable(
                     dp(32).toFloat(), dp(1).toFloat(),
                     { chromeBlurBmp },
-                    { glassTinted(Color.argb(190, 30, 30, 36)) },
+                    { glassTinted(Color.argb(138, 30, 30, 36)) },
                     { Color.argb(48, 255, 255, 255) },
                     highlight = true
                 )
@@ -2105,6 +2117,31 @@ class MainActivity : Activity() {
             // cramped against the 52dp cells.
             setPadding(dp(6), dp(6), dp(6), dp(6))
         }
+        val pill = View(this).apply {
+            background = if (glassOn()) GlassBlurDrawable(
+                dp(26).toFloat(), dp(1).toFloat(),
+                { chromeBlurBmp },
+                { Color.argb(52, 255, 255, 255) },
+                { Color.argb(110, 255, 255, 255) },
+                highlight = true
+            ) else GradientDrawable().apply {
+                setColor(Color.argb(38, 255, 255, 255))
+                cornerRadius = dp(999).toFloat()
+            }
+            isClickable = false
+            isFocusable = false
+        }
+        tabPill = pill
+        nav.addView(pill, FrameLayout.LayoutParams(dp(60), dp(52)).apply {
+            leftMargin = dp(6)
+            topMargin = dp(6)
+        })
+        val tabRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        nav.addView(tabRow, FrameLayout.LayoutParams(-1, -1))
+        nav.post { layoutTabPill(instant = true) }
         val tabs = listOf(
             Triple("Home", R.drawable.ic_home, Runnable { showHome() }),
             Triple("Search", R.drawable.ic_search, Runnable { showSearch() }),
@@ -2131,6 +2168,7 @@ class MainActivity : Activity() {
                     if (name == activeTab && displayedRootTab == name) {
                         return@setOnClickListener
                     }
+                    tick(this)
                     setActiveTab(name)
                     action.run()
                 }
@@ -2174,7 +2212,7 @@ class MainActivity : Activity() {
             val dotLp = LinearLayout.LayoutParams(dp(4), dp(4))
             dotLp.topMargin = dp(3)
             box.addView(dot, dotLp)
-            nav.addView(box, LinearLayout.LayoutParams(0, dp(52), 1f))
+            tabRow.addView(box, LinearLayout.LayoutParams(0, dp(52), 1f))
             tabViews[name] = Triple(box, iv, tv)
             tabDots[name] = dot
         }
@@ -2336,10 +2374,7 @@ class MainActivity : Activity() {
                 // steps up a weight and the dot bead appears —
                 // glyph, label and bead all carry the accent.
                 tv.typeface = semiboldTf
-                box.background = GradientDrawable().apply {
-                    setColor(Color.argb(38, 255, 255, 255))
-                    cornerRadius = dp(999).toFloat()
-                }
+                box.background = null
                 tabDots[tabName]?.visibility = View.GONE
                 // Active-tab pop (0.6.10): the newly selected
                 // glyph springs from 0.78 to full size on the
@@ -2367,6 +2402,42 @@ class MainActivity : Activity() {
                 iv.scaleY = 1f
             }
         }
+        layoutTabPill(instant = !changed)
+    }
+
+    private fun layoutTabPill(instant: Boolean) {
+        val pill = tabPill ?: return
+        val bar = tabBarView ?: return
+        val idx = tabOrder.indexOf(activeTab).coerceAtLeast(0)
+        if (bar.width <= 0) {
+            bar.post { layoutTabPill(instant = true) }
+            return
+        }
+        val cell = (bar.width - dp(12)) / tabOrder.size
+        val lp = pill.layoutParams as FrameLayout.LayoutParams
+        if (lp.width != cell) {
+            lp.width = cell
+            pill.layoutParams = lp
+        }
+        val target = (cell * idx).toFloat()
+        if (instant || springsOff()) {
+            Springs.cancelProperty(pill, DynamicAnimation.TRANSLATION_X)
+            pill.translationX = target
+        } else {
+            Springs.animate(
+                pill, DynamicAnimation.TRANSLATION_X, target,
+                0.85f, 620f, instant = false
+            )
+            pill.scaleX = 1.07f
+            pill.scaleY = 1.10f
+            Springs.scale(pill, 1f, 0.62f, 900f, instant = false)
+        }
+    }
+
+    private fun tick(view: View) {
+        view.performHapticFeedback(
+            android.view.HapticFeedbackConstants.VIRTUAL_KEY
+        )
     }
 
     /** Pill action button: filled accent or glass, per page action rows. */
@@ -7724,6 +7795,7 @@ class MainActivity : Activity() {
 
                 override fun onStartTrackingTouch(sb: SeekBar?) {
                     seeking = true
+                    sb?.let { tick(it) }
                     // 0.6.9: the scrubber grows while dragging — a
                     // larger thumb drawable (18dp vs the resting
                     // 14dp, ~1.3x) plus a subtle spring swell of
@@ -7824,7 +7896,7 @@ class MainActivity : Activity() {
             isClickable = true
             isFocusable = true
             contentDescription = "Play"
-            setOnClickListener { togglePlayback() }
+            setOnClickListener { tick(this); togglePlayback() }
         }
         playSlot.addView(npPlayButton, FrameLayout.LayoutParams(dp(64), dp(64), Gravity.CENTER))
         npBuffering = ProgressBar(this).apply {
@@ -11003,7 +11075,7 @@ class MainActivity : Activity() {
             background = if (glassOn()) GlassBlurDrawable(
                 dp(28).toFloat(), dp(1).toFloat(),
                 { sheetBlurBmp },
-                { glassTinted(Color.argb(218, 36, 36, 44)) },
+                { glassTinted(Color.argb(188, 36, 36, 44)) },
                 { Color.argb(80, 255, 255, 255) },
                 highlight = true
             ) else solidBg(28f, Color.rgb(40, 40, 40))
@@ -14241,7 +14313,7 @@ class MainActivity : Activity() {
                 background = GlassBlurDrawable(
                     0f, 0f,
                     { sheetBlurBmp },
-                    { glassTinted(Color.argb(208, 12, 12, 16)) },
+                    { glassTinted(Color.argb(182, 12, 12, 16)) },
                     { Color.TRANSPARENT }
                 )
             } else {

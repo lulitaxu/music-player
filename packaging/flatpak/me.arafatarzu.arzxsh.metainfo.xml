@@ -57,6 +57,11 @@
     <content_attribute id="social-contacts">none</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.6.36" date="2026-12-16">
+      <description>
+        <p>Real liquid glass: the mini player, tab bar and sheets now refract the content behind them with a lens shader, chromatic edge fringe and specular rim light. The selected tab pill slides on a spring, glass deepens under your finger, and tabs, play and seek answer with a haptic tick.</p>
+      </description>
+    </release>
     <release version="0.6.35" date="2026-12-16">
       <description>
         <p>A fresh coat of paint: floating glass mini player and tab bar, larger titles, and a rebuilt Now Playing screen with cover-colour gradient, big artwork, and a clean grouped menu for everything secondary. Lyrics now live in their own card under the player.</p>

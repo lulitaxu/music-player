@@ -1,51 +1,54 @@
 package com.arzx.music
 
+import android.animation.ValueAnimator
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
-import android.graphics.drawable.Drawable
+import android.graphics.RuntimeShader
+import android.graphics.Shader
+import android.os.Build
 import android.view.View
+import android.view.animation.OvershootInterpolator
 import kotlin.math.max
 
 /**
- * Real backdrop blur for the floating chrome (0.6.9 glass rework).
+ * Liquid glass for the floating chrome (0.6.36).
  *
- * Why a snapshot: Android Views have NO backdrop-filter
- * primitive for a view inside a window. RenderEffect (API 31+)
- * blurs a view's OWN rendering, not what is behind it; window
- * blur-behind applies between windows, and the mini player /
- * tab bar live inside this app's single activity window.
- * The live alternative, a BlurView-style continuous capture,
- * re-renders the whole root on every frame the content scrolls
- * — exactly the per-frame cost the perf rules for the Helio
- * G95 exist to prevent, and its pre-31 path rides deprecated
- * RenderScript.
+ * The backdrop is still a snapshot: Android Views have no
+ * backdrop-filter primitive inside one window, and a live
+ * per-frame capture is exactly the cost the Helio G95 perf
+ * rules exist to prevent. The snapshot is recaptured only at
+ * discrete moments (shell build, screen change, scroll
+ * settle, track change), now at 160px wide with a lighter
+ * blur so there is real content left for the lens to bend.
  *
- * So the chrome frosts over a SNAPSHOT: the shell's scroll
- * content is drawn once into a 96px-wide bitmap and box-blurred
- * (the same downscale + box-blur recipe ArtworkLoader already
- * ships for the Now Playing backdrop). The activity recaptures
- * it at discrete moments only — shell build, screen change,
- * scroll settling, track change — never per frame, so the cost
- * is one tiny draw + blur per settle, and between recaptures
- * the snapshot is a static bitmap: zero ongoing cost. Named
- * trade-off: while the page is actively scrolling, the frost
- * does not scroll with it; it refreshes ~250ms after the
- * scroll settles. Over a near-opaque tint at the bottom edge
- * of the screen this reads as frosted glass, not a picture.
+ * What changed is what happens to that snapshot. On API 33+
+ * an AGSL RuntimeShader treats the capsule as a physical
+ * lens: a rounded-rect SDF gives the edge distance and
+ * normal, sample coordinates bend inward near the rim
+ * (refraction), the RGB channels bend by slightly different
+ * amounts (chromatic fringe), saturation is boosted the way
+ * real glass deepens colour, and a specular rim follows the
+ * shape's normal against a fixed light. Pressing a surface
+ * deepens the bend and lights a soft glow under the finger,
+ * springing back on release — the Apple press read.
  *
- * [GlassBlurDrawable] draws the slice of that bitmap that lies
- * behind the view (aligned by window coordinates, so the mini
- * player and the bottom bar share one bitmap seamlessly), then
- * the tint fill, then a hairline stroke. Bitmap and tint come
- * from providers, so a track change (new tint) or a recapture
- * (new bitmap) needs only an invalidate, never a rebuild.
+ * Below API 33 the same snapshot is drawn with a saturation
+ * colour matrix plus painted rim layers: bright top edge,
+ * dim bottom edge, inner top highlight, inner bottom shade.
+ * No refraction there — the platform has no shader surface
+ * to bend with — but the rim light still follows the shape.
  */
 class GlassBlurDrawable(
     private val radiusPx: Float,
@@ -54,20 +57,48 @@ class GlassBlurDrawable(
     private val tintProvider: () -> Int,
     private val strokeProvider: () -> Int,
     private val highlight: Boolean = false
-) : Drawable() {
+) : android.graphics.drawable.Drawable() {
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
     private val loc = IntArray(2)
 
-    /** The drawable alpha, kept in a FIELD (0.6.13 audit fix):
-     *  [draw] calls paint.reset() before every layer, which
-     *  silently wiped the alpha setAlpha had just stored on the
-     *  paint — setAlpha was a no-op and any fade of a glass
-     *  surface snapped instead of fading. Re-applied after
-     *  each reset in [draw]. */
     private var drawableAlpha = 255
     private var drawableColorFilter: ColorFilter? = null
+
+    private var press = 0f
+    private var pressX = 0f
+    private var pressY = 0f
+    private var pressAnim: ValueAnimator? = null
+
+    private var shader: RuntimeShader? = null
+    private var shaderFailed = false
+    private var shaderBitmap: Bitmap? = null
+    private var bitmapShader: BitmapShader? = null
+
+    /** Finger down on the glass: bend deepens, glow lights
+     *  under the touch point. Coordinates are view-local. */
+    fun onPress(x: Float, y: Float) {
+        pressX = x
+        pressY = y
+        animatePress(1f)
+    }
+
+    fun onRelease() = animatePress(0f)
+
+    private fun animatePress(target: Float) {
+        pressAnim?.cancel()
+        if (press == target) return
+        pressAnim = ValueAnimator.ofFloat(press, target).apply {
+            duration = if (target > press) 120 else 320
+            interpolator = OvershootInterpolator(1.6f)
+            addUpdateListener {
+                press = (it.animatedValue as Float).coerceIn(-0.15f, 1.15f)
+                invalidateSelf()
+            }
+            start()
+        }
+    }
 
     override fun draw(canvas: Canvas) {
         val b = bounds
@@ -79,32 +110,88 @@ class GlassBlurDrawable(
         } else {
             path.addRect(bf, Path.Direction.CW)
         }
-        val save = canvas.save()
-        canvas.clipPath(path)
         val bmp = bitmapProvider()
         val view = callback as? View
+        val drewShader = if (Build.VERSION.SDK_INT >= 33 && !shaderFailed &&
+            bmp != null && view != null && !bmp.isRecycled
+        ) {
+            drawLiquid(canvas, bf, bmp, view)
+        } else false
+        if (!drewShader) drawPainted(canvas, bf, bmp, view)
+    }
+
+    private fun drawLiquid(canvas: Canvas, bf: RectF, bmp: Bitmap, view: View): Boolean {
+        return try {
+            val rs = shader ?: RuntimeShader(AGSL).also { shader = it }
+            if (shaderBitmap !== bmp) {
+                bitmapShader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+                shaderBitmap = bmp
+            }
+            val root = view.rootView
+            val sx = bmp.width.toFloat() / max(1, root.width)
+            val sy = bmp.height.toFloat() / max(1, root.height)
+            view.getLocationInWindow(loc)
+            val m = Matrix()
+            m.setScale(sx, sy)
+            m.postTranslate((loc[0] + bf.left) * sx, (loc[1] + bf.top) * sy)
+            bitmapShader?.setLocalMatrix(m)
+            rs.setInputShader("content", bitmapShader!!)
+            rs.setFloatUniform("size", bf.width(), bf.height())
+            rs.setFloatUniform("radius", minOf(radiusPx, bf.height() / 2f))
+            val tint = tintProvider()
+            rs.setFloatUniform(
+                "tint",
+                Color.red(tint) / 255f, Color.green(tint) / 255f,
+                Color.blue(tint) / 255f, Color.alpha(tint) / 255f
+            )
+            val stroke = strokeProvider()
+            rs.setFloatUniform(
+                "stroke",
+                Color.red(stroke) / 255f, Color.green(stroke) / 255f,
+                Color.blue(stroke) / 255f, Color.alpha(stroke) / 255f
+            )
+            rs.setFloatUniform("press", press)
+            rs.setFloatUniform("pressPos", pressX, pressY)
+            rs.setFloatUniform("alphaMul", drawableAlpha / 255f)
+            paint.reset()
+            paint.isAntiAlias = true
+            paint.shader = rs
+            paint.colorFilter = drawableColorFilter
+            val save = canvas.save()
+            canvas.clipPath(path)
+            canvas.translate(bf.left, bf.top)
+            canvas.drawRect(0f, 0f, bf.width(), bf.height(), paint)
+            canvas.restoreToCount(save)
+            paint.shader = null
+            true
+        } catch (_: Throwable) {
+            shaderFailed = true
+            false
+        }
+    }
+
+    private fun drawPainted(canvas: Canvas, bf: RectF, bmp: Bitmap?, view: View?) {
+        val save = canvas.save()
+        canvas.clipPath(path)
         if (bmp != null && view != null && !bmp.isRecycled) {
             view.getLocationInWindow(loc)
             val root = view.rootView
             val sx = bmp.width.toFloat() / max(1, root.width)
             val sy = bmp.height.toFloat() / max(1, root.height)
             val src = Rect(
-                ((loc[0] + b.left) * sx).toInt(),
-                ((loc[1] + b.top) * sy).toInt(),
-                ((loc[0] + b.right) * sx).toInt().coerceAtMost(bmp.width),
-                ((loc[1] + b.bottom) * sy).toInt().coerceAtMost(bmp.height)
+                ((loc[0] + bf.left) * sx).toInt(),
+                ((loc[1] + bf.top) * sy).toInt(),
+                ((loc[0] + bf.right) * sx).toInt().coerceAtMost(bmp.width),
+                ((loc[1] + bf.bottom) * sy).toInt().coerceAtMost(bmp.height)
             )
             if (!src.isEmpty) {
                 paint.reset()
                 paint.isFilterBitmap = true
                 paint.alpha = drawableAlpha
-                paint.colorFilter = drawableColorFilter
+                paint.colorFilter = drawableColorFilter ?: saturationFilter
                 canvas.drawBitmap(bmp, src, bf, paint)
             }
         }
-        // Tint fill: dark, artwork-tinted, translucent enough for
-        // the blur to ghost through — the glass read comes from
-        // this layering, not from a painted shine.
         paint.reset()
         paint.style = Paint.Style.FILL
         paint.color = tintProvider()
@@ -113,24 +200,48 @@ class GlassBlurDrawable(
         canvas.drawRect(bf, paint)
         if (highlight) {
             paint.reset()
-            paint.shader = android.graphics.LinearGradient(
+            paint.shader = LinearGradient(
                 0f, bf.top, 0f, bf.top + bf.height() * 0.45f,
                 Color.argb(38, 255, 255, 255), Color.TRANSPARENT,
-                android.graphics.Shader.TileMode.CLAMP
+                Shader.TileMode.CLAMP
             )
             paint.alpha = drawableAlpha
             paint.colorFilter = drawableColorFilter
             canvas.drawRect(bf, paint)
             paint.shader = null
         }
+        if (press > 0.01f) {
+            paint.reset()
+            paint.shader = android.graphics.RadialGradient(
+                bf.left + pressX, bf.top + pressY, bf.height() * 1.4f,
+                Color.argb((70 * press).toInt().coerceIn(0, 90), 255, 255, 255),
+                Color.TRANSPARENT, Shader.TileMode.CLAMP
+            )
+            paint.alpha = drawableAlpha
+            canvas.drawRect(bf, paint)
+            paint.shader = null
+        }
+        paint.reset()
+        paint.shader = LinearGradient(
+            0f, bf.bottom - bf.height() * 0.3f, 0f, bf.bottom,
+            Color.TRANSPARENT, Color.argb(46, 0, 0, 0),
+            Shader.TileMode.CLAMP
+        )
+        paint.alpha = drawableAlpha
+        canvas.drawRect(bf, paint)
+        paint.shader = null
         canvas.restoreToCount(save)
-        // Hairline rim, inset so it never bleeds outside the fill.
         val stroke = strokeProvider()
         if (strokeWidthPx > 0f && Color.alpha(stroke) > 0) {
             paint.reset()
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = strokeWidthPx
-            paint.color = stroke
+            paint.shader = LinearGradient(
+                0f, bf.top, 0f, bf.bottom,
+                Color.argb(150, 255, 255, 255),
+                Color.argb(28, 255, 255, 255),
+                Shader.TileMode.CLAMP
+            )
             paint.alpha = drawableAlpha
             paint.colorFilter = drawableColorFilter
             val inset = strokeWidthPx / 2f
@@ -140,6 +251,7 @@ class GlassBlurDrawable(
             } else {
                 canvas.drawRect(sf, paint)
             }
+            paint.shader = null
         }
     }
 
@@ -155,30 +267,89 @@ class GlassBlurDrawable(
 
     @Deprecated("Drawable opacity contract")
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+
+    companion object {
+        private val saturationFilter: ColorFilter =
+            ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(1.35f) })
+
+        private const val AGSL = """
+uniform shader content;
+uniform float2 size;
+uniform float radius;
+uniform vec4 tint;
+uniform vec4 stroke;
+uniform float press;
+uniform float2 pressPos;
+uniform float alphaMul;
+
+half3 frost(float2 p) {
+    half3 c = content.eval(p).rgb;
+    c += content.eval(p + float2(7.0, 0.0)).rgb;
+    c += content.eval(p - float2(7.0, 0.0)).rgb;
+    c += content.eval(p + float2(0.0, 7.0)).rgb;
+    c += content.eval(p - float2(0.0, 7.0)).rgb;
+    return c * 0.2;
 }
+
+half4 main(float2 coord) {
+    float2 halfSize = size * 0.5;
+    float2 p = coord - halfSize;
+    float2 inner = clamp(p, -(halfSize - radius), halfSize - radius);
+    float2 diff = p - inner;
+    float dl = length(diff);
+    float d = dl - radius;
+    float2 n = dl > 0.001 ? diff / dl : float2(0.0, -1.0);
+
+    float band = min(30.0, halfSize.y);
+    float t = clamp(1.0 + d / band, 0.0, 1.0);
+    float lens = t * t * (3.0 - 2.0 * t);
+    float bend = lens * (13.0 + 11.0 * press);
+    float2 sampleCoord = coord - n * bend;
+    sampleCoord = halfSize + (sampleCoord - halfSize) * (1.0 - 0.018 - 0.02 * press);
+
+    float ca = lens * (1.6 + 1.4 * press);
+    half3 col;
+    col.r = frost(sampleCoord + n * ca).r;
+    col.g = frost(sampleCoord).g;
+    col.b = frost(sampleCoord - n * ca).b;
+
+    half lum = dot(col, half3(0.2126, 0.7152, 0.0722));
+    col = mix(half3(lum), col, 1.32);
+
+    col = mix(col, half3(tint.rgb), tint.a);
+
+    float rim = smoothstep(-2.2, 0.0, d);
+    float facing = clamp(dot(n, normalize(float2(-0.35, -1.0))), 0.0, 1.0);
+    float spec = pow(facing, 2.4) * rim;
+    col += half3(1.0) * spec * (0.34 + 0.30 * press);
+
+    float innerGlow = smoothstep(-14.0, -1.0, d) * (1.0 - rim);
+    col += half3(1.0) * innerGlow * clamp(-n.y, 0.0, 1.0) * 0.10;
+    col -= half3(1.0) * innerGlow * clamp(n.y, 0.0, 1.0) * 0.10;
+
+    float pd = length(coord - pressPos);
+    float glow = exp(-pd * pd / (halfSize.y * halfSize.y * 3.2)) * press;
+    col += half3(1.0) * glow * 0.13;
+
+    col = mix(col, half3(stroke.rgb), stroke.a * rim * 0.85);
+    return half4(col, 1.0) * alphaMul;
+}
+"""
+    }
+}
+
 
 /** Snapshot capture + blur for [GlassBlurDrawable]. */
 object GlassCapture {
 
-    /** Draws [source] into a 96px-wide bitmap and blurs it.
-     *  Returns null when the source has not been laid out yet;
-     *  the caller retries at the next discrete moment. */
     fun capture(source: View): Bitmap? {
         val raw = captureRaw(source) ?: return null
         return blur(raw)
     }
 
-    /** UI-thread half of [capture] (0.6.10): ONLY the draw.
-     *  Drawing a view hierarchy must happen on its own thread,
-     *  but it is the short half of the work — the pixel loops in
-     *  [blur] are the long half, and those used to run on the UI
-     *  thread in the same call, right in the middle of tab
-     *  switches and scroll settles, eating the frames (and the
-     *  taps) that landed during them. Split so the caller can
-     *  blur on a background pool and swap the result in later. */
     fun captureRaw(source: View): Bitmap? {
         if (source.width <= 0 || source.height <= 0) return null
-        val w = 96
+        val w = 160
         val scale = w.toFloat() / source.width
         val h = max(1, (source.height * scale).toInt())
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -188,25 +359,16 @@ object GlassCapture {
         return bmp
     }
 
-    /** Background-safe half of [capture] (0.6.10): the three
-     *  box-blur passes over [raw]. Takes ownership of [raw]
-     *  (recycled as an intermediate) and returns the blurred
-     *  bitmap. Pure pixel work on an owned bitmap — no views,
-     *  no shared state — so any thread may run it. */
     fun blur(raw: Bitmap): Bitmap {
-        // The hard downscale does most of the softening (same
-        // recipe as the Now Playing backdrop); three horizontal
-        // box passes finish it.
         var bmp = raw
         repeat(3) {
-            val next = boxBlur(bmp, 5)
+            val next = boxBlur(bmp, 4)
             if (next !== bmp) bmp.recycle()
             bmp = next
         }
         return bmp
     }
 
-    /** Horizontal box blur, the ArtworkLoader algorithm. */
     private fun boxBlur(src: Bitmap, radius: Int): Bitmap {
         val w = src.width
         val h = src.height
