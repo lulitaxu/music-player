@@ -32,6 +32,8 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from ytmusicapi import YTMusic
 
+import playlist_import
+
 logger = logging.getLogger("arzxsh-backend")
 if os.environ.get("YTM_DL_NO_VERIFY") == "1":
     # Loud on purpose (audit 2026-11-11): this flag disables yt-dlp
@@ -125,7 +127,7 @@ _CSP = (
 # fetches: generous for one interactive user, useless for a loop.
 _EXPENSIVE_PREFIXES = ("/search", "/suggest", "/charts", "/stream", "/download",
                        "/radio", "/artist", "/album", "/playlist", "/lyrics", "/song",
-                       "/analyze", "/ai")
+                       "/analyze", "/ai", "/import")
 _RATE_LIMIT = 120  # requests per minute across the expensive routes
 # /audio gets its own, far larger budget: one playing track makes many
 # range requests, and counting them against the resolve budget made
@@ -609,6 +611,15 @@ def charts(country: str = "GLOBAL"):
     except Exception as e:
         raise HTTPException(502, f"charts failed: {e.__class__.__name__}")
 
+
+@app.get("/import/playlist")
+def import_playlist(url: str = Query(min_length=1, max_length=500)):
+    try:
+        return playlist_import.fetch_playlist(url)
+    except ValueError:
+        raise HTTPException(400, "That link is not a public playlist.")
+    except Exception:
+        raise HTTPException(502, "Could not fetch that playlist. It may be private.")
 
 @app.get("/playlist/{playlist_id}")
 def playlist(playlist_id: str):

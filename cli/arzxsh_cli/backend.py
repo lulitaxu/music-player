@@ -94,6 +94,9 @@ class Backend:
     async def playlist(self, playlist_id: str) -> dict:
         return await self._get(f"/playlist/{_q(playlist_id)}")
 
+    async def import_playlist(self, url: str) -> dict:
+        return await self._get("/import/playlist", url=url)
+
     async def song(self, video_id: str) -> dict:
         return await self._get(f"/song/{_q(video_id)}")
 

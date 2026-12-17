@@ -617,7 +617,7 @@ class ArzxshApp(App):
         widgets.append(Input(placeholder="Playlist name", id="pl-name"))
         widgets.append(Button("Save queue as playlist", id="btn-pl-save"))
         widgets.append(Static("Import", classes="section"))
-        widgets.append(Static("Paste a YouTube Music playlist link or id, or a path to an .m3u / .txt file (one “Artist - Title” per line).", classes="dim"))
+        widgets.append(Static("Paste a playlist link, or a path to an .m3u / .txt file (one “Artist - Title” per line). Public playlists only, first 100 tracks.", classes="dim"))
         widgets.append(Input(placeholder="Playlist link, id, or file path", id="pl-import"))
         widgets.append(Button("Import playlist", id="btn-pl-import"))
         await self._set_content(widgets)
@@ -721,6 +721,27 @@ class ArzxshApp(App):
                         tracks.append(res["results"][0])
                 except Exception:
                     continue
+        elif "open.spotify.com" in source or source.startswith("spotify:playlist:"):
+            try:
+                data = await self.backend.import_playlist(source)
+            except Exception:
+                self.notify("Couldn't fetch that playlist. Check the link, it must be public.", severity="error")
+                return
+            name = data.get("title") or "Imported playlist"
+            wanted = data.get("tracks", [])
+            unmatched = []
+            for i, w in enumerate(wanted):
+                self.notify(f"Importing {i + 1}/{len(wanted)}: {w.get('title', '')}")
+                try:
+                    res = await self.backend.search(f"{w.get('artist', '')} {w.get('title', '')}".strip(), "songs", 1)
+                    if res.get("results"):
+                        tracks.append(res["results"][0])
+                    else:
+                        unmatched.append(w)
+                except Exception:
+                    unmatched.append(w)
+            if unmatched:
+                self.notify(f"{len(unmatched)} tracks not found: " + ", ".join(u.get("title", "") for u in unmatched[:5]), severity="warning")
         else:
             pid = source
             if "list=" in source:

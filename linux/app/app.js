@@ -709,6 +709,40 @@ async function createPlaylist(name) {
   savePlaylists();
   return p;
 }
+let importAbort = null;
+async function importPlaylistFromLink() {
+  const link = await askName("Import playlist", "");
+  if (!link) return;
+  const ctrl = new AbortController();
+  importAbort = ctrl;
+  toast("Fetching playlist… tap Import again to cancel");
+  try {
+    const data = await api(`/import/playlist?url=${encodeURIComponent(link)}`);
+    const wanted = data.tracks || [];
+    const found = [];
+    const unmatched = [];
+    for (let i = 0; i < wanted.length; i++) {
+      if (ctrl.signal.aborted) { toast("Import cancelled"); return; }
+      toast(`Importing ${i + 1}/${wanted.length}`);
+      try {
+        const q = encodeURIComponent(`${wanted[i].artist} ${wanted[i].title}`.trim());
+        const res = await api(`/search?q=${q}&filter=songs&limit=1`);
+        if (res.results && res.results[0]) found.push(res.results[0]);
+        else unmatched.push(wanted[i].title);
+      } catch { unmatched.push(wanted[i].title); }
+    }
+    if (!found.length) { toast("No tracks matched"); return; }
+    const p = { id: "pl_" + Date.now().toString(36), name: data.title || "Imported playlist", tracks: found };
+    playlists = [p, ...playlists];
+    savePlaylists();
+    toast(unmatched.length ? `Imported ${found.length}, ${unmatched.length} not found` : `Imported ${found.length} tracks`);
+    navigate({ type: "playlist", id: p.id });
+  } catch {
+    toast("Could not fetch that playlist. It must be public.");
+  } finally {
+    if (importAbort === ctrl) importAbort = null;
+  }
+}
 function addToPlaylist(p, track) {
   if (p.tracks.some((t) => t.id === track.id)) { toast(`Already in ${p.name}`); return; }
   p.tracks = [...p.tracks, track];
@@ -1393,6 +1427,10 @@ function renderLibrary() {
         <span class="cover cover-fallback">＋</span>
         <span><div class="qt-title">New Playlist</div><div class="qt-sub">Make your own</div></span>
       </button>
+      <button class="quick-tile" id="libImportPlaylist">
+        <span class="cover cover-fallback">↓</span>
+        <span><div class="qt-title">Import playlist</div><div class="qt-sub">Paste a link</div></span>
+      </button>
     </div>
     <div class="section-title">On this device</div>
     <div class="quick-grid">
@@ -1407,6 +1445,10 @@ function renderLibrary() {
   $("#libLiked").onclick = () => navigate({ type: "liked" });
   $("#libLocal").onclick = () => navigate({ type: "local" });
   view.querySelectorAll("[data-libpl]").forEach((b) => { b.onclick = () => navigate({ type: "playlist", id: b.dataset.libpl }); });
+  $("#libImportPlaylist").onclick = () => {
+    if (importAbort) { importAbort.abort(); return; }
+    importPlaylistFromLink();
+  };
   $("#libNewPlaylist").onclick = async () => {
     const p = await createPlaylist();
     if (p) navigate({ type: "playlist", id: p.id });

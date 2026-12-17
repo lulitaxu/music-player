@@ -191,7 +191,29 @@ class GlassBlurDrawable(
                 paint.isFilterBitmap = true
                 paint.alpha = drawableAlpha
                 paint.colorFilter = drawableColorFilter ?: saturationFilter
-                canvas.drawBitmap(bmp, src, bf, paint)
+                val lens = RectF(bf).apply {
+                    inset(-bf.width() * 0.035f, -bf.height() * 0.10f)
+                }
+                canvas.drawBitmap(bmp, src, lens, paint)
+                paint.reset()
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = bf.height() * 0.16f
+                paint.shader = LinearGradient(
+                    bf.left, bf.top, bf.right, bf.bottom,
+                    intArrayOf(
+                        Color.argb(52, 255, 255, 255),
+                        Color.TRANSPARENT,
+                        Color.argb(38, 0, 0, 0),
+                        Color.argb(44, 255, 255, 255)
+                    ),
+                    null, Shader.TileMode.CLAMP
+                )
+                paint.alpha = drawableAlpha
+                val rim = RectF(bf).apply {
+                    inset(paint.strokeWidth / 2f, paint.strokeWidth / 2f)
+                }
+                canvas.drawRoundRect(rim, radiusPx, radiusPx, paint)
+                paint.shader = null
             }
         }
         paint.reset()

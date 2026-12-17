@@ -2088,12 +2088,12 @@ class MainActivity : Activity() {
             contentDescription = "Play"
             setOnClickListener { tick(this); togglePlayback() }
         }
-        mini.addView(miniPlayButton, LinearLayout.LayoutParams(dp(38), dp(38)))
+        mini.addView(miniPlayButton, LinearLayout.LayoutParams(dp(48), dp(48)))
         miniNextButton = icon(R.drawable.ic_next, Color.WHITE).apply {
             contentDescription = "Next track"
             setOnClickListener { playNext() }
         }
-        mini.addView(miniNextButton, LinearLayout.LayoutParams(dp(38), dp(38)))
+        mini.addView(miniNextButton, LinearLayout.LayoutParams(dp(48), dp(48)))
         // 0.6.9: mini transport joins the shared press system
         // (play = primary spring). The container's own swipe
         // listener is untouched — press attaches to the buttons.
@@ -2313,6 +2313,16 @@ class MainActivity : Activity() {
         bottomBar.addView(nav, navLp)
         val barLp = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
         barLp.setMargins(dp(12), 0, dp(12), dp(10))
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            val navBottom = if (android.os.Build.VERSION.SDK_INT >= 30) {
+                insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+            } else {
+                @Suppress("DEPRECATION") insets.systemWindowInsetBottom
+            }
+            barLp.bottomMargin = dp(10) + navBottom
+            bottomBar.layoutParams = barLp
+            insets
+        }
         val bottomFade = View(this).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
@@ -2532,8 +2542,8 @@ class MainActivity : Activity() {
                 pill, DynamicAnimation.TRANSLATION_X, target,
                 0.85f, 620f, instant = false
             )
-            pill.scaleX = 1.07f
-            pill.scaleY = 1.10f
+            pill.scaleX = 1.04f
+            pill.scaleY = 1.05f
             Springs.scale(pill, 1f, 0.62f, 900f, instant = false)
         }
     }
@@ -7805,7 +7815,7 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setOnClickListener { hideNowPlaying() }
         }
-        topBar.addView(npCloseBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+        topBar.addView(npCloseBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
         val contextBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -7829,7 +7839,7 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setOnClickListener { showNpMenu() }
         }
-        topBar.addView(npMore, LinearLayout.LayoutParams(dp(40), dp(40)))
+        topBar.addView(npMore, LinearLayout.LayoutParams(dp(48), dp(48)))
         inner.addView(topBar)
 
         val artSize = resources.displayMetrics.widthPixels - dp(48)
@@ -7900,7 +7910,7 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setOnClickListener { toggleFavorite() }
         }
-        meta.addView(npHeartBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+        meta.addView(npHeartBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
         inner.addView(meta)
 
         // Playback failure surface: when a track cannot play, the real
@@ -7996,7 +8006,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
             }
-            box.addView(btn, LinearLayout.LayoutParams(dp(42), dp(42)))
+            box.addView(btn, LinearLayout.LayoutParams(dp(48), dp(48)))
             val dotLp = LinearLayout.LayoutParams(dp(4), dp(4))
             dotLp.topMargin = dp(1)
             box.addView(dot, dotLp)
@@ -8064,20 +8074,20 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setOnClickListener { showSleepMenu() }
         }
-        bottomRow.addView(npSleepBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+        bottomRow.addView(npSleepBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
         bottomRow.addView(View(this), LinearLayout.LayoutParams(0, dp(40), 1f))
         val npShareBtn = icon(R.drawable.ic_share, white55).apply {
             contentDescription = "Share"
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setOnClickListener { shareTrack(current) }
         }
-        bottomRow.addView(npShareBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+        bottomRow.addView(npShareBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
         val npQueueBtn = icon(R.drawable.ic_queue, white55).apply {
             contentDescription = "Queue"
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setOnClickListener { showQueue() }
         }
-        bottomRow.addView(npQueueBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+        bottomRow.addView(npQueueBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
         inner.addView(bottomRow)
 
         npSleepLabel = label("", 12.5f, white55).apply {
@@ -11907,6 +11917,74 @@ class MainActivity : Activity() {
      * cannot re-save the stale LIVE tree under the Library key
      * on the way in.
      */
+    private fun showImportPlaylistDialog() {
+        val input = EditText(this).apply {
+            hint = "Paste playlist link"
+            setTextColor(Color.WHITE)
+            setHintTextColor(white50)
+            setSingleLine(true)
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Import playlist")
+            .setMessage("Public playlists only. First 100 tracks.")
+            .setView(input)
+            .setPositiveButton("Import") { _, _ ->
+                val link = input.text?.toString()?.trim().orEmpty()
+                if (link.isNotEmpty()) runPlaylistImport(link)
+            }
+            .setNegativeButton("Cancel", null)
+            .show().also { glassifyDialog(it) }
+    }
+
+    private fun runPlaylistImport(link: String) {
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val status = label("Fetching playlist…", 15f, Color.WHITE)
+        status.setPadding(dp(24), dp(16), dp(24), dp(16))
+        val progress = android.app.AlertDialog.Builder(this)
+            .setTitle("Importing")
+            .setView(status)
+            .setNegativeButton("Cancel") { _, _ -> cancelled.set(true) }
+            .setCancelable(false)
+            .show().also { glassifyDialog(it) }
+        executor.execute {
+            val result = try {
+                PlaylistImport.import(this, link, { cancelled.get() }) { done, total, title ->
+                    runOnUiThread { status.text = "Matching $done of $total\n$title" }
+                }
+            } catch (_: Exception) {
+                null
+            }
+            runOnUiThread {
+                progress.dismiss()
+                when {
+                    result == null -> Toast.makeText(
+                        this,
+                        "Could not fetch that playlist. Check the link, it must be public.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    result.cancelled -> Toast.makeText(
+                        this, "Import cancelled", Toast.LENGTH_SHORT
+                    ).show()
+                    result.playlist == null -> Toast.makeText(
+                        this, "No tracks matched", Toast.LENGTH_LONG
+                    ).show()
+                    else -> {
+                        refreshLibraryAfterMutation()
+                        val extra = if (result.unmatched.isEmpty()) "" else
+                            ", ${result.unmatched.size} not found: " +
+                                result.unmatched.take(3).joinToString { it.title }
+                        Toast.makeText(
+                            this,
+                            "Imported ${result.matched} tracks$extra",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+        }
+    }
+
     private fun refreshLibraryAfterMutation() {
         retainedRoots.remove("Library")
         if (displayedRootTab == "Library") {
@@ -11937,10 +12015,21 @@ class MainActivity : Activity() {
                 refreshLibraryAfterMutation()
             }
         }
-        val createLp = LinearLayout.LayoutParams(dp(168), dp(42))
-        createLp.topMargin = dp(4)
-        createLp.bottomMargin = dp(12)
-        content.addView(createBtn, createLp)
+        val createLp = LinearLayout.LayoutParams(dp(168), dp(48))
+        val importBtn = pillButton("Import playlist", filled = false) {
+            showImportPlaylistDialog()
+        }
+        val importLp = LinearLayout.LayoutParams(dp(168), dp(48))
+        importLp.leftMargin = dp(10)
+        val playlistActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        playlistActions.addView(createBtn, createLp)
+        playlistActions.addView(importBtn, importLp)
+        val actionsLp = LinearLayout.LayoutParams(-2, -2)
+        actionsLp.topMargin = dp(4)
+        actionsLp.bottomMargin = dp(12)
+        content.addView(playlistActions, actionsLp)
         val pinIds = PlaylistPins.ids(this).toHashSet()
         val playlists = Playlists.all(this)
             .sortedByDescending { it.id in pinIds }
