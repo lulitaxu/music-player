@@ -20,6 +20,7 @@ import android.graphics.Shader
 import android.os.Build
 import android.view.View
 import android.view.animation.OvershootInterpolator
+import androidx.annotation.RequiresApi
 import kotlin.math.max
 
 /**
@@ -120,6 +121,7 @@ class GlassBlurDrawable(
         if (!drewShader) drawPainted(canvas, bf, bmp, view)
     }
 
+    @RequiresApi(33)
     private fun drawLiquid(canvas: Canvas, bf: RectF, bmp: Bitmap, view: View): Boolean {
         return try {
             val rs = shader ?: RuntimeShader(AGSL).also { shader = it }
