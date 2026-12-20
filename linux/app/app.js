@@ -22,16 +22,17 @@ function cssUrl(u) {
 }
 function artAt(url, px) {
   if (!url || !/^https:\/\//.test(url)) return url || "";
+  let sized = url;
   if (url.includes("googleusercontent.com")) {
-    if (/=w\d+-h\d+/.test(url)) return url.replace(/=w\d+-h\d+/, `=w${px}-h${px}`);
-    if (!url.split("/").pop().includes("=")) return `${url}=w${px}-h${px}`;
+    if (/=w\d+-h\d+/.test(url)) sized = url.replace(/=w\d+-h\d+/, `=w${px}-h${px}`);
+    else if (!url.split("/").pop().includes("=")) sized = `${url}=w${px}-h${px}`;
+  } else if (url.includes("i.ytimg.com")) {
+    sized = url.split("?")[0].replace(/\/(maxresdefault|sddefault|hqdefault|mqdefault|default)\.jpg/,
+      px <= 226 ? "/mqdefault.jpg" : "/hqdefault.jpg");
+  } else {
     return url;
   }
-  if (url.includes("i.ytimg.com")) {
-    return url.split("?")[0].replace(/\/(maxresdefault|sddefault|hqdefault|mqdefault|default)\.jpg/,
-      px <= 226 ? "/mqdefault.jpg" : "/hqdefault.jpg");
-  }
-  return url;
+  return `/art?u=${encodeURIComponent(sized)}`;
 }
 const artSmall = (url) => artAt(url, 226);
 const artMed = (url) => artAt(url, 540);
@@ -48,22 +49,23 @@ const tokenReady = fetch("/ui-config")
 function authHeaders() {
   return apiToken ? { "X-Arzxsh-Token": apiToken } : {};
 }
-async function api(path) {
+async function api(path, timeoutMs = 20000) {
   await tokenReady;
-  const r = await fetch(path, { headers: authHeaders() });
+  const r = await fetch(path, { headers: authHeaders(), signal: AbortSignal.timeout(timeoutMs) });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
-async function apiPost(path) {
+async function apiPost(path, timeoutMs = 60000) {
   await tokenReady;
-  const r = await fetch(path, { method: "POST", headers: authHeaders() });
+  const r = await fetch(path, { method: "POST", headers: authHeaders(), signal: AbortSignal.timeout(timeoutMs) });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
-async function apiJson(method, path, body) {
+async function apiJson(method, path, body, timeoutMs = 60000) {
   await tokenReady;
   const r = await fetch(path, {
     method,
+    signal: AbortSignal.timeout(timeoutMs),
     headers: { ...authHeaders(), "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -1005,18 +1007,18 @@ function rowHtml(track, i, opts = {}) {
 function cardHtml(item, kind) {
   if (kind === "artist") {
     return `<button class="card round" data-artist="${esc(item.id)}">
-      <span class="card-art"><img src="${esc(artMed(item.artwork))}" alt="" loading="lazy"><span class="card-play" data-quickplay-artist="${esc(item.id)}">▶</span></span>
+      <span class="card-art"><img src="${esc(artMed(item.artwork))}" alt=""><span class="card-play" data-quickplay-artist="${esc(item.id)}">▶</span></span>
       <div class="card-title">${esc(item.name)}</div>
       <div class="card-sub">Artist</div></button>`;
   }
   return `<button class="card" data-album="${esc(item.id)}">
-    <span class="card-art"><img src="${esc(artMed(item.artwork))}" alt="" loading="lazy"><span class="card-play" data-quickplay-album="${esc(item.id)}">▶</span></span>
+    <span class="card-art"><img src="${esc(artMed(item.artwork))}" alt=""><span class="card-play" data-quickplay-album="${esc(item.id)}">▶</span></span>
     <div class="card-title">${esc(item.title)}</div>
     <div class="card-sub">${esc(item.artist || "")}${item.year ? " · " + esc(item.year) : ""}</div></button>`;
 }
 function songCardHtml(track, ctx) {
   return `<button class="card" data-play="${esc(track.id)}" data-ctx="${ctx}">
-    <span class="card-art"><img src="${esc(artMed(track.artwork))}" alt="" loading="lazy"><span class="card-play">▶</span></span>
+    <span class="card-art"><img src="${esc(artMed(track.artwork))}" alt=""><span class="card-play">▶</span></span>
     <div class="card-title">${esc(track.title)}</div>
     <div class="card-sub">Song · ${esc(track.artist)}</div></button>`;
 }
@@ -1292,8 +1294,19 @@ async function renderHome() {
     }).catch(() => {});
   } catch {
     if (routes[routeIdx].type !== "home") return;
-    view.innerHTML = `<div class="greeting">${g}</div>
+    view.innerHTML = `<div class="greeting">${g}</div><div class="greeting-sub">${sub}</div>
+      ${moodChipsHtml()}
+      ${recentPlays.length ? `<div class="section-title">Jump back in</div>
+        <div class="quick-grid">${recentPlays.slice(0, 6).map((t) => `
+          <button class="quick-tile" data-play="${esc(t.id)}" data-ctx="recent">
+            <img src="${esc(artSmall(t.artwork))}" alt="">
+            <span><div class="qt-title">${esc(t.title)}</div><div class="qt-sub">${esc(t.artist)}</div></span>
+          </button>`).join("")}</div>` : ""}
+      ${heavyRotationHtml()}
+      <div class="section-title">Trending now</div>
       <div class="error-note">Couldn't load the catalog. Check your connection and try again.<button data-retry>Retry</button></div>`;
+    wireMoodChips();
+    register(recentPlays, "recent");
   }
 }
 
@@ -3210,7 +3223,7 @@ function beginArtworkMorph(opening) {
   };
   finishArtworkMorph();
   const clone = document.createElement("img");
-  clone.src = player.current.artwork;
+  clone.src = artMed(player.current.artwork);
   clone.alt = "";
   clone.className = "artwork-morph-clone";
   clone.style.left = `${from.left}px`;
@@ -4122,7 +4135,7 @@ async function healArtwork(id) {
     const data = await api(`/search?q=${q}`);
     fresh = (data.results || []).find((t) => t.id === id) || null;
   } catch { return; }
-  if (!fresh || !fresh.artwork || fresh.artwork === track.artwork) return;
+  if (!fresh || !fresh.artwork) return;
   [recentPlays, likes, ...playlists.map((p) => p.tracks)].forEach((list) =>
     (list || []).forEach((t) => { if (t && t.id === id) t.artwork = fresh.artwork; }));
   const reg = trackReg.get(id);
@@ -4140,7 +4153,14 @@ async function healArtwork(id) {
 }
 document.addEventListener("error", (e) => {
   const t = e.target;
-  if (t && t.tagName === "IMG" && t.src !== ART_SPACER) {
+  if (t && t.tagName === "IMG" && t.src !== ART_SPACER && !t.src.startsWith("data:")) {
+    const tries = Number(t.dataset.artTries || 0);
+    if (tries < 2 && t.src) {
+      t.dataset.artTries = String(tries + 1);
+      const src = t.src;
+      setTimeout(() => { if (t.isConnected) { t.removeAttribute("src"); t.src = src; } }, 800 * (tries + 1));
+      return;
+    }
     const holder = t.closest ? t.closest("[data-play]") : null;
     if (holder) healArtwork(holder.dataset.play);
     t.src = ART_SPACER;

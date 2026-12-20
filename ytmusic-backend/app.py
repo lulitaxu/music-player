@@ -12,6 +12,7 @@ states); the Host allowlist and per-run token below are seatbelts,
 not a licence to expose it.
 """
 
+import functools
 import hashlib
 import hmac
 import ipaddress
@@ -29,7 +30,7 @@ from urllib.parse import quote, urljoin, urlsplit
 import requests
 import yt_dlp
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from ytmusicapi import YTMusic
 
 import playlist_import
@@ -68,7 +69,10 @@ class _LazyYTMusic:
         if self._client is None:
             with self._lock:
                 if self._client is None:
-                    self._client = YTMusic()
+                    session = requests.Session()
+                    session.request = functools.partial(
+                        session.request, timeout=(5, 15))
+                    self._client = YTMusic(requests_session=session)
         return self._client
 
     def __getattr__(self, name):
@@ -163,7 +167,10 @@ def _rate_ok(bucket: str = "expensive", limit: int = _RATE_LIMIT) -> bool:
 async def _guard(request: Request, call_next):
     if not _host_allowed(request.headers.get("host", "")):
         return JSONResponse({"detail": "host not allowed"}, status_code=400)
-    if request.url.path.startswith("/audio/"):
+    if request.url.path == "/art":
+        if not _rate_ok("art", 900):
+            return JSONResponse({"detail": "rate limit exceeded"}, status_code=429)
+    elif request.url.path.startswith("/audio/"):
         if not _rate_ok("audio", _AUDIO_RATE_LIMIT):
             return JSONResponse({"detail": "rate limit exceeded"}, status_code=429)
     elif request.url.path.startswith(_EXPENSIVE_PREFIXES) and not _rate_ok():
@@ -1638,7 +1645,7 @@ def _art_url_allowed(url: str) -> bool:
         or host.endswith(".googleusercontent.com")
 
 
-def _fetch_art_bytes(url: str):
+def _fetch_art_bytes(url: str, max_bytes: int = _ART_MAX_BYTES):
     if not url or not _art_url_allowed(url):
         return None
     try:
@@ -1661,7 +1668,7 @@ def _fetch_art_bytes(url: str):
                 total = 0
                 for chunk in r.iter_content(chunk_size=65536):
                     total += len(chunk)
-                    if total > _ART_MAX_BYTES:
+                    if total > max_bytes:
                         return None
                     chunks.append(chunk)
                 data = b"".join(chunks)
@@ -1670,13 +1677,37 @@ def _fetch_art_bytes(url: str):
             return None
     except Exception:
         if "maxresdefault" in url:
-            return _fetch_art_bytes(url.replace("maxresdefault", "hqdefault"))
+            return _fetch_art_bytes(
+                url.replace("maxresdefault", "hqdefault"), max_bytes)
         return None
     if data[:3] == b"\xff\xd8\xff":
         return data, "image/jpeg"
     if data[:8] == b"\x89PNG\r\n\x1a\n":
         return data, "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return data, "image/webp"
     return None
+
+
+@app.get("/art")
+def art_proxy(u: str = Query(min_length=1, max_length=2048)):
+    if not _art_url_allowed(u):
+        raise HTTPException(400, "artwork host not allowed")
+
+    def run():
+        for _ in range(2):
+            got = _fetch_art_bytes(u, max_bytes=2 * 1024 * 1024)
+            if got:
+                return got
+        return None
+
+    got = cached(f"art:{u}", 86400, run)
+    if not got:
+        _cache_pop(f"art:{u}")
+        raise HTTPException(502, "artwork unavailable")
+    data, mime = got
+    return Response(content=data, media_type=mime, headers={
+        "Cache-Control": "public, max-age=86400, immutable"})
 
 
 def _embed_art_lyrics(path: Path, lyrics_text, art) -> None:

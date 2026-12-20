@@ -57,6 +57,11 @@
     <content_attribute id="social-contacts">none</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.6.44" date="2026-12-21">
+      <description>
+        <p>Desktop loading fix: cover art now loads through the local backend with caching and retries instead of directly from the network, catalog requests time out instead of hanging on skeletons forever, and Home keeps your Jump back in and Heavy rotation shelves with a Retry button when the catalog cannot load.</p>
+      </description>
+    </release>
     <release version="0.6.43" date="2026-12-21">
       <description>
         <p>Desktop startup fix: the Flatpak package was missing a backend file added with playlist link import, so the player could not start after updating. The package now ships every backend module, and backend startup errors are saved to a private log file on this device instead of being discarded.</p>
