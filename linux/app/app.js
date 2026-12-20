@@ -631,7 +631,117 @@ function saveSearch(q) {
   searchHistory = [q, ...searchHistory.filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 10);
   store.set("arzxsh.searchHistory", searchHistory);
 }
+let tasteStats = store.get("arzxsh.taste", {});
+if (!tasteStats || typeof tasteStats !== "object" || Array.isArray(tasteStats)) tasteStats = {};
+Object.keys(tasteStats).slice(500).forEach((k) => delete tasteStats[k]);
+function tasteKey(t) { return `${t.source || "ytmusic"}:${t.id}`; }
+function recordTaste(track, skipped) {
+  if (!track || !track.id) return;
+  const key = tasteKey(track);
+  const old = tasteStats[key] || { artist: track.artist || "", plays: 0, skips: 0, last: 0 };
+  tasteStats[key] = { artist: track.artist || old.artist, plays: old.plays + (skipped ? 0 : 1), skips: old.skips + (skipped ? 1 : 0), last: skipped ? old.last : Date.now() };
+  const keys = Object.keys(tasteStats);
+  if (keys.length > 500) keys.slice(0, keys.length - 500).forEach((k) => delete tasteStats[k]);
+  store.set("arzxsh.taste", tasteStats);
+}
+const REC_STOP = new Set(["the","a","an","and","of","to","in","on","feat","ft","featuring","official","audio","video","lyrics","lyric","remaster","remastered","version"]);
+function recNorm(v) { return String(v || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); }
+function recArtist(t) { return recNorm(t.artist).split(/\b(feat|ft|featuring|with|x)\b/)[0].trim(); }
+function recTokens(v) { return new Set(recNorm(v).split(" ").filter((x) => x.length > 2 && !REC_STOP.has(x))); }
+function recIdentity(t) { return `${recNorm(t.title)}|${recArtist(t)}`; }
+function recJaccard(a, b) { if (!a.size || !b.size) return 0; let n = 0; a.forEach((x) => { if (b.has(x)) n++; }); return n / (a.size + b.size - n); }
+function rankTracks(candidates, seeds = [], exclude = [], limit = 30) {
+  const now = Date.now();
+  const likedKeys = new Set(likes.map(tasteKey));
+  const likedArtists = new Set(likes.map(recArtist));
+  const excluded = new Set([...exclude, ...seeds].map(tasteKey));
+  const excludedIdentity = new Set([...exclude, ...seeds].map(recIdentity));
+  const artistPlays = {}, artistSkips = {}, trackPlays = {}, trackSkips = {}, lastPlayed = {};
+  recentPlays.forEach((t, i) => {
+    const w = Math.exp(-i / 12);
+    artistPlays[recArtist(t)] = (artistPlays[recArtist(t)] || 0) + w;
+    trackPlays[tasteKey(t)] = (trackPlays[tasteKey(t)] || 0) + 1;
+  });
+  Object.entries(tasteStats).forEach(([key, v]) => {
+    if (!v || typeof v !== "object") return;
+    const artist = recNorm(v.artist);
+    trackPlays[key] = Math.max(trackPlays[key] || 0, Number(v.plays) || 0);
+    trackSkips[key] = Number(v.skips) || 0;
+    artistPlays[artist] = (artistPlays[artist] || 0) + (Number(v.plays) || 0) * 0.35;
+    artistSkips[artist] = (artistSkips[artist] || 0) + (Number(v.skips) || 0);
+    if (v.last) lastPlayed[key] = Number(v.last);
+  });
+  const merged = new Map();
+  (candidates || []).forEach((t, pos) => {
+    if (!t || !t.id || !t.title || excluded.has(tasteKey(t)) || excludedIdentity.has(recIdentity(t))) return;
+    const sourceScore = 30 / (1 + pos * 0.12);
+    const old = merged.get(recIdentity(t));
+    if (old) old.score += 7 + sourceScore * 0.25;
+    else merged.set(recIdentity(t), { track: t, score: sourceScore });
+  });
+  const seedArtists = new Set(seeds.map(recArtist));
+  const seedTitle = new Set(seeds.flatMap((t) => [...recTokens(t.title)]));
+  const seedGenre = new Set(seeds.flatMap((t) => [...recTokens(t.genre)]));
+  const seedAlbums = new Set(seeds.map((t) => recNorm(t.album)).filter(Boolean));
+  const scored = [...merged.values()].map(({ track, score }) => {
+    const key = tasteKey(track), artist = recArtist(track);
+    if (artist && seedArtists.has(artist)) score += 26;
+    score += recJaccard(recTokens(track.title), seedTitle) * 16;
+    score += recJaccard(recTokens(track.genre), seedGenre) * 14;
+    if (recNorm(track.album) && seedAlbums.has(recNorm(track.album))) score += 7;
+    score += Math.log1p(artistPlays[artist] || 0) * 6 - Math.log1p(artistSkips[artist] || 0) * 8;
+    if (likedArtists.has(artist)) score += 9;
+    if (likedKeys.has(key)) score += 12;
+    score += Math.log1p(trackPlays[key] || 0) * 2.5 - Math.log1p(trackSkips[key] || 0) * 13;
+    if (lastPlayed[key]) score -= 26 * Math.exp(-Math.max(0, now - lastPlayed[key]) / 86400000 / 3);
+    return { track, score };
+  });
+  const selected = [];
+  while (scored.length && selected.length < limit) {
+    let best = 0, bestValue = -Infinity;
+    scored.forEach((item, i) => {
+      const sameArtist = selected.filter((t) => recArtist(t) === recArtist(item.track)).length;
+      const sameAlbum = selected.filter((t) => item.track.album && recNorm(t.album) === recNorm(item.track.album)).length;
+      const overlap = Math.max(0, ...selected.map((t) => recJaccard(recTokens(item.track.title), recTokens(t.title))));
+      const value = item.score - sameArtist * 24 - sameAlbum * 6 - overlap * 10;
+      if (value > bestValue || (value === bestValue && String(item.track.id) < String(scored[best].track.id))) { best = i; bestValue = value; }
+    });
+    selected.push(scored.splice(best, 1)[0].track);
+  }
+  return selected;
+}
+function recSeeds(limit = 3) {
+  const pools = [player.current ? [player.current] : [], recentPlays, likes, ...playlists.map((p) => p.tracks || [])];
+  const out = [], seen = new Set(), artists = new Set();
+  for (const pool of pools) for (const t of pool) {
+    if (!t || !t.id || t.source === "local" || seen.has(tasteKey(t)) || (recArtist(t) && artists.has(recArtist(t)))) continue;
+    out.push(t); seen.add(tasteKey(t)); if (recArtist(t)) artists.add(recArtist(t));
+    if (out.length >= limit) return out;
+  }
+  return out;
+}
+async function rankedRadio(seeds, exclude = [], limit = 30) {
+  const usable = [...new Map(seeds.filter((t) => t && t.id && t.source !== "local").map((t) => [tasteKey(t), t])).values()].slice(0, 3);
+  if (!usable.length) return [];
+  const results = await Promise.allSettled(usable.map((t) => api(`/radio?video_id=${encodeURIComponent(t.id)}`)));
+  const candidates = results.flatMap((r) => r.status === "fulfilled" ? (r.value.results || []) : []);
+  if (!candidates.length && results.every((r) => r.status === "rejected")) throw new Error("radio unavailable");
+  return rankTracks(candidates, usable, exclude, limit);
+}
+async function startRadioSeeds(seeds, label) {
+  if (player.radioBusy) return;
+  player.radioBusy = true;
+  try {
+    const fresh = await rankedRadio(seeds, [], 48);
+    if (!fresh.length) { toast("Radio is unavailable right now. Try again in a bit."); return; }
+    register(fresh, "radioTracks");
+    playFromContext(fresh, 0, label || "Radio");
+    toast("Radio station started");
+  } catch { toast("Radio is unavailable right now. Try again in a bit."); }
+  player.radioBusy = false;
+}
 function notePlayed(track) {
+  recordTaste(track, false);
   recentPlays = [track, ...recentPlays.filter((t) => t.id !== track.id)].slice(0, 12);
   store.set("arzxsh.recent", recentPlays);
   renderSideRecent();
@@ -651,15 +761,14 @@ async function smartTopUp(seed) {
           recent: recentPlays.slice(0, 8).map(ref),
           likes: likes.slice(0, 8).map(ref),
         });
-        fresh = (r.tracks || []).filter((t) => t.id !== seed.id && !inQueue.has(t.id)).slice(0, 5);
+        fresh = rankTracks(r.tracks || [], [seed], player.queue, 5);
       } catch (e) {
         if (e && e.status === 409) aiConfiguredCache = false;
         fresh = [];
       }
     }
     if (!fresh.length) {
-      const r = await api(`/radio?video_id=${encodeURIComponent(seed.id)}`);
-      fresh = (r.results || []).filter((t) => !inQueue.has(t.id)).slice(0, 5);
+      fresh = await rankedRadio([seed], player.queue, 5);
     }
     if (fresh.length) {
       register(fresh, null);
@@ -840,8 +949,7 @@ $("#railRadio").onclick = async () => {
   if (player.radioBusy) return;
   player.radioBusy = true;
   try {
-    const r = await api(`/radio?video_id=${encodeURIComponent(player.current.id)}`);
-    const fresh = (r.results || []).filter((t) => t.id !== player.current.id);
+    const fresh = await rankedRadio(recSeeds(3), [player.current], 48);
     if (!fresh.length) { toast("No radio mix found for this song. Try another one."); return; }
     register(fresh, null);
     player.queue = [player.current, ...fresh];
@@ -929,7 +1037,7 @@ const CTX_LABELS = {
   charts: "Trending now", searchSongs: "Search", artistSongs: "Artist",
   albumTracks: "Album", recent: "Jump back in", recentLib: "Recently played",
   recentSide: "Recently played", likedList: "Liked Songs", localList: "On this device",
-  playlistTracks: "Playlist", vibeTracks: "Vibe",
+  playlistTracks: "Playlist", vibeTracks: "Vibe", suggested: "Suggested for you", radioTracks: "Radio",
 };
 function skeletons(n, h) {
   if (h) return Array.from({ length: n }, () =>
@@ -1166,12 +1274,22 @@ async function renderHome() {
             <span><div class="qt-title">${esc(t.title)}</div><div class="qt-sub">${esc(t.artist)}</div></span>
           </button>`).join("")}</div>` : ""}
       ${heavyRotationHtml()}
+      <div id="homeSuggested"></div>
       <div class="section-title">Trending now</div>
       ${charts.songs.slice(0, 15).map((t, i) => rowHtml(t, i, { rank: true, ctx: "charts" })).join("")}
       <div class="section-title">Top artists</div>
       <div class="rail">${charts.artists.map((a) => cardHtml(a, "artist")).join("")}</div>`;
     wireMoodChips();
     charts.artists.forEach((a) => trackReg.set(a.id, a));
+    const seeds = recSeeds(3);
+    if (seeds.length) rankedRadio(seeds, recentPlays.slice(0, 6), 15).then((suggested) => {
+      if (routes[routeIdx].type !== "home" || !suggested.length) return;
+      const box = $("#homeSuggested");
+      if (!box) return;
+      register(suggested, "suggested");
+      box.innerHTML = `<div class="section-title">Suggested for you</div><div class="greeting-sub">Picked from your plays, likes and skips</div>` +
+        suggested.map((t, i) => rowHtml(t, i, { ctx: "suggested" })).join("");
+    }).catch(() => {});
   } catch {
     if (routes[routeIdx].type !== "home") return;
     view.innerHTML = `<div class="greeting">${g}</div>
@@ -1345,6 +1463,7 @@ async function renderArtist(id) {
               <div class="page-actions">
                 <button class="play-pill" id="pagePlay">▶ Play</button>
                 <button class="shuffle-pill" id="pageShuffle">⤨ Shuffle</button>
+                <button class="shuffle-pill" id="artistRadio">Radio</button>
               </div>
             </div>
           </div>
@@ -1358,6 +1477,7 @@ async function renderArtist(id) {
       ${a.related.length ? `<div class="section-title">Fans also like</div><div class="rail">${a.related.map((x) => cardHtml(x, "artist")).join("")}</div>` : ""}`;
     a.related.forEach((x) => trackReg.set(x.id, x));
     $("#pagePlay").onclick = () => { if (a.songs.length) playFromContext(a.songs, 0, "Artist"); };
+    $("#artistRadio").onclick = () => startRadioSeeds(a.songs.slice(0, 3), `${a.name || "Artist"} Radio`);
     $("#pageShuffle").onclick = () => {
       if (!a.songs.length) return;
       if (!player.shuffle) toggleShuffle();
@@ -1593,6 +1713,7 @@ function renderPlaylist(id) {
           <button class="chip-btn" id="plSort">Sort: ${plSort === "alpha" ? "Title A–Z" : plSort === "artist" ? "Artist A–Z" : "Custom order"}</button>
           <button class="chip-btn" id="plPin">${pinnedIds().includes(p.id) ? "Unpin" : "Pin"}</button>
           <button class="chip-btn" id="plCover">Cover</button>
+          <button class="chip-btn" id="plRadio">Radio</button>
         </div>
       </div>
     </div>
@@ -1603,6 +1724,7 @@ function renderPlaylist(id) {
     </div>
     <div class="section-title">Songs</div>
     ${tracks.length ? tracks.map((t, i) => rowHtml(t, i, { rank: true, ctx: "playlistTracks" }) + (plSort === "custom" && i < tracks.length - 1 ? mixBarHtml(p, tracks[i], tracks[i + 1], i) : "")).join("") : `<div class="empty-note">Nothing here yet. Right-click any song and choose Add to Playlist.</div>`}`;
+  $("#plRadio").onclick = () => startRadioSeeds(p.tracks.slice(0, 3), `${p.name} Radio`);
   $("#plSort").onclick = () => {
     store.set("arzxsh.playlistSort", plSort === "custom" ? "alpha" : plSort === "alpha" ? "artist" : "custom");
     renderPlaylist(id);
@@ -1713,6 +1835,7 @@ function renderLiked() {
         <div class="page-actions">
           <button class="play-pill" id="likedPlay">▶ Play</button>
           <button class="shuffle-pill" id="likedShuffle">⤨ Shuffle</button>
+          <button class="shuffle-pill" id="likedRadio">Radio</button>
           <button class="chip-btn" id="likedSortBtn">Sort: ${sortMode === "alpha" ? "A–Z" : "Recently liked"}</button>
         </div>
       </div>
@@ -1723,6 +1846,7 @@ function renderLiked() {
     store.set("arzxsh.likedSort", sortMode === "alpha" ? "recent" : "alpha");
     renderLiked();
   };
+  $("#likedRadio").onclick = () => startRadioSeeds(tracks.slice(0, 3), "Liked Songs Radio");
   $("#likedPlay").onclick = () => { if (tracks.length) playFromContext(tracks, 0, "Liked Songs"); };
   $("#likedShuffle").onclick = () => {
     if (!tracks.length) return;
@@ -2510,14 +2634,15 @@ function nextIndex(auto) {
   return -1;
 }
 async function advance(auto, fade, tr) {
+  if (!auto && player.current && activeDeck.el.currentTime > 1 && activeDeck.el.currentTime <= 30 &&
+      (!activeDeck.el.duration || activeDeck.el.currentTime < activeDeck.el.duration / 2)) recordTaste(player.current, true);
   const n = nextIndex(auto);
   if (n >= 0) { startAt(n, fade, tr); return; }
   if (auto) {
     if (player.radioBusy || !player.current) return stopPlayback();
     player.radioBusy = true;
     try {
-      const r = await api(`/radio?video_id=${encodeURIComponent(player.current.id)}`);
-      const fresh = (r.results || []).filter((t) => !player.queue.some((q) => q.id === t.id));
+      const fresh = await rankedRadio([player.current], player.queue, 30);
       if (fresh.length) {
         register(fresh, null);
         player.queue.push(...fresh);

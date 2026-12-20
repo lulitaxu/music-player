@@ -57,6 +57,11 @@
     <content_attribute id="social-contacts">none</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.6.42" date="2026-12-21">
+      <description>
+        <p>Desktop suggestions and radio everywhere: Home gets Suggested for you, and artist, playlist and Liked Songs pages get Radio. One ranking algorithm scores artist, title, album and genre similarity, likes, play count, recency, early skips and diversity, removes repeats, and also orders autoplay and smart queue top-ups. Taste stats stay on this device.</p>
+      </description>
+    </release>
     <release version="0.6.39" date="2026-12-16">
       <description>
         <p>Icon fix: the Material Symbols icons shipped in 0.6.38 were translated off-canvas and rendered blank, leaving Now Playing with an empty play button and missing transport controls. All 22 icons now render. Selected tab and the mini-player visualizer are white instead of accent red.</p>
