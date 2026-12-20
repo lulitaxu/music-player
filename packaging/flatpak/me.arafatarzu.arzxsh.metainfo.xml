@@ -57,6 +57,11 @@
     <content_attribute id="social-contacts">none</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.6.43" date="2026-12-21">
+      <description>
+        <p>Desktop startup fix: the Flatpak package was missing a backend file added with playlist link import, so the player could not start after updating. The package now ships every backend module, and backend startup errors are saved to a private log file on this device instead of being discarded.</p>
+      </description>
+    </release>
     <release version="0.6.42" date="2026-12-21">
       <description>
         <p>Desktop suggestions and radio everywhere: Home gets Suggested for you, and artist, playlist and Liked Songs pages get Radio. One ranking algorithm scores artist, title, album and genre similarity, likes, play count, recency, early skips and diversity, removes repeats, and also orders autoplay and smart queue top-ups. Taste stats stay on this device.</p>

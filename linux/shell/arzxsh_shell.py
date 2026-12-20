@@ -134,11 +134,26 @@ class App(Gtk.Application):
         with os.fdopen(fd, "w") as f:
             f.write(token)
         env = dict(os.environ, ARZXSH_API_TOKEN=token)
-        self.backend_proc = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "app:app",
-             "--app-dir", str(backend_dir()),
-             "--host", "127.0.0.1", "--port", str(PORT)],
-            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        log = None
+        try:
+            log_fd = os.open(data_dir() / "backend.log",
+                             os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+                             | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            log = os.fdopen(log_fd, "wb")
+        except OSError:
+            log = None
+        try:
+            self.backend_proc = subprocess.Popen(
+                [sys.executable, "-m", "uvicorn", "app:app",
+                 "--app-dir", str(backend_dir()),
+                 "--host", "127.0.0.1", "--port", str(PORT),
+                 "--no-access-log"],
+                env=env,
+                stdout=log if log is not None else subprocess.DEVNULL,
+                stderr=subprocess.STDOUT)
+        finally:
+            if log is not None:
+                log.close()
 
     def poll_backend(self):
         if healthy():

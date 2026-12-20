@@ -36,6 +36,10 @@ package() {
   install -m644 cli/requirements.txt "$share/cli/requirements.txt"
 
   install -m644 ytmusic-backend/app.py "$share/ytmusic-backend/app.py"
+  install -m644 ytmusic-backend/sync.py "$share/ytmusic-backend/sync.py"
+  install -m644 ytmusic-backend/gemini.py "$share/ytmusic-backend/gemini.py"
+  install -m644 ytmusic-backend/transliterate.py "$share/ytmusic-backend/transliterate.py"
+  install -m644 ytmusic-backend/playlist_import.py "$share/ytmusic-backend/playlist_import.py"
   install -m644 ytmusic-backend/README.md "$share/ytmusic-backend/README.md"
 
   cp -r linux/app "$share/linux/app"
