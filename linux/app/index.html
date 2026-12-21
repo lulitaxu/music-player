@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>arzxsh for Linux</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23fc3c44'/%3E%3Cpath d='M10 22V10l12 6z' fill='white'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="styles.css?v=16">
+<link rel="stylesheet" href="styles.css?v=17">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -37,12 +37,13 @@
     <div class="side-sub">arzxsh · your music, on this computer</div>
     <div class="side-label">Your library</div>
     <button class="side-link" id="likedLink">♥&nbsp; Liked Songs <span class="side-count" id="likedCount"></span></button>
+    <button class="side-link" id="sideLocalLink">⬇&nbsp; On this device</button>
     <div class="side-label">Playlists</div>
     <div id="sidePlaylists"></div>
     <button class="side-link" id="sideNewPlaylist">＋&nbsp; New Playlist</button>
     <div class="side-label">Recently played</div>
     <div id="sideRecent"></div>
-    <div class="side-foot">Local web app · same catalog<br>and design as the phone app.</div>
+    <div class="side-foot">Downloads and local files<br>play offline, lyrics included.</div>
   </aside>
 
   <main id="main">
@@ -222,6 +223,6 @@
 
 <div id="ctxMenu" class="hidden"></div>
 <div id="toast" class="hidden"></div>
-<script src="app.js?v=16"></script>
+<script src="app.js?v=17"></script>
 </body>
 </html>

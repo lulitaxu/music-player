@@ -57,6 +57,11 @@
     <content_attribute id="social-contacts">none</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.6.45" date="2026-12-22">
+      <description>
+        <p>Desktop refresh and offline lyrics: the player gets a neutral dark glass look matching the phone app with an On this device entry in the sidebar, downloaded tracks keep their lyrics offline through a sidecar file and an on-device lyrics cache, local files read .lrc and .txt lyrics beside them, and the downloads map now survives restarts so saved tracks stay saved.</p>
+      </description>
+    </release>
     <release version="0.6.44" date="2026-12-21">
       <description>
         <p>Desktop loading fix: cover art now loads through the local backend with caching and retries instead of directly from the network, catalog requests time out instead of hanging on skeletons forever, and Home keeps your Jump back in and Heavy rotation shelves with a Retry button when the catalog cannot load.</p>

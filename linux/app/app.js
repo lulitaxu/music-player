@@ -946,6 +946,7 @@ document.querySelectorAll(".nav-item").forEach((b) =>
     else navigate({ type: b.dataset.nav });
   }));
 $("#likedLink").onclick = () => navigate({ type: "liked" });
+$("#sideLocalLink").onclick = () => navigate({ type: "local" });
 $("#railRadio").onclick = async () => {
   if (!player.current) { toast("Play a song first, then Radio builds a station from it"); return; }
   if (player.radioBusy) return;
@@ -1617,7 +1618,7 @@ async function renderLocal(fresh = false) {
         </div>
       </div>
       <button class="chip-btn" id="rescanBtn" style="margin:6px 0 4px">↻ Rescan folder</button>
-      ${data.tracks.some((t) => !t.artwork) ? `<button class="chip-btn" id="healBtn" style="margin:6px 0 4px">Fetch missing covers & lyrics</button>` : ""}
+      ${data.tracks.some((t) => !t.artwork || !t.has_lyrics) ? `<button class="chip-btn" id="healBtn" style="margin:6px 0 4px">Fetch missing covers & lyrics</button>` : ""}
       <button class="chip-btn" id="sortBtn" style="margin:6px 0 4px">Sort: ${sortMode === "alpha" ? "A–Z" : "Recently added"}</button>
       <div class="section-title">Songs</div>
       ${tracks.length ? tracks.map((t, i) => rowHtml(t, i, { ctx: "localList" })).join("") : `<div class="empty-note">No audio files found in that folder yet. Downloads you save land in its arzxsh subfolder.</div>`}`;
@@ -1634,7 +1635,7 @@ async function renderLocal(fresh = false) {
     };
     const healBtn = $("#healBtn");
     if (healBtn) healBtn.onclick = async () => {
-      const missing = data.tracks.filter((t) => !t.artwork);
+      const missing = data.tracks.filter((t) => !t.artwork || !t.has_lyrics);
       healBtn.disabled = true;
       let done = 0, fixed = 0;
       for (const t of missing) {
@@ -3813,20 +3814,56 @@ $("#npDownload").onclick = () => {
   if (player.current && player.current.source !== "local" && !downloads[player.current.id]) doDownload(player.current);
   else if (player.current) toast("Already saved for offline");
 };
+const LYRICS_STORE_KEY = "arzxsh.lyricsCache";
+function storedLyrics(id) {
+  try {
+    const all = store.get(LYRICS_STORE_KEY, {});
+    const hit = all && typeof all === "object" ? all[id] : null;
+    return hit && (hit.lyrics || (hit.synced && hit.synced.length))
+      ? hit : null;
+  } catch { return null; }
+}
+function rememberLyrics(id, r) {
+  if (!r || !(r.lyrics || (r.synced && r.synced.length))) return;
+  lyricsCache.set(id, r);
+  try {
+    const all = store.get(LYRICS_STORE_KEY, {});
+    const clean = all && typeof all === "object" && !Array.isArray(all)
+      ? all : {};
+    clean[id] = { lyrics: r.lyrics || null, synced: r.synced || null };
+    Object.keys(clean).slice(0, -60).forEach((k) => delete clean[k]);
+    store.set(LYRICS_STORE_KEY, clean);
+  } catch {}
+}
 async function loadLyricsForCurrent() {
   if (!player.current) return;
-  const id = player.current.id;
+  const track = player.current;
+  const id = track.id;
   if (lyricsCache.has(id)) { fillLyrics(lyricsCache.get(id)); return; }
+  const stored = storedLyrics(id);
+  if (stored) { lyricsCache.set(id, stored); fillLyrics(stored); return; }
   showPlainLyrics("Loading…");
   $("#lyricsSource").textContent = "";
-  try {
-    const r = await api(player.current.source === "local"
-      ? `/local/lyrics/${encodeURIComponent(id)}`
-      : `/lyrics/${encodeURIComponent(id)}`);
-    lyricsCache.set(id, r);
-    if (lyricsTrackId === id) fillLyrics(r);
-  } catch {
-    if (lyricsTrackId === id) showPlainLyrics("Lyrics could not be loaded.");
+  const localId = track.source === "local" ? id : downloads[id];
+  const paths = track.source === "local"
+    ? [`/local/lyrics/${encodeURIComponent(id)}`]
+    : [`/lyrics/${encodeURIComponent(id)}`,
+       ...(localId
+         ? [`/local/lyrics/${encodeURIComponent(localId)}`] : [])];
+  for (const path of paths) {
+    try {
+      const r = await api(path);
+      if (r && (r.lyrics || (r.synced && r.synced.length))) {
+        rememberLyrics(id, r);
+        if (lyricsTrackId === id) fillLyrics(r);
+        return;
+      }
+    } catch {}
+  }
+  if (lyricsTrackId === id) {
+    showPlainLyrics(track.source === "local" || localId
+      ? "No lyrics saved for this track yet. Use Fetch missing covers & lyrics on the On this device page while online."
+      : "No lyrics found for this track.");
   }
 }
 let translitState = { trackId: null, on: false, loading: false, lines: null, original: [], plain: "" };
@@ -3907,7 +3944,7 @@ function fillLyrics(r) {
   };
   if (r.synced && r.synced.length) buildSyncedLyrics(r.synced);
   else showPlainLyrics(r.lyrics || "No lyrics found for this track.");
-  $("#lyricsSource").textContent = r.source ? `Source: ${r.source}` : "";
+  $("#lyricsSource").textContent = "";
   paintTranslit();
 }
 $("#lyricsBtn").onclick = () => {

@@ -833,3 +833,45 @@ button { touch-action: manipulation; user-select: none; -webkit-user-select: non
 @media (hover: none) {
   .rail-item:hover, .icon-btn:hover, .side-link:hover, .side-recent:hover { background: transparent; }
 }
+
+/* 0.6.45 desktop refresh: neutral dark glass matching the phone
+   app, cover-forward tiles, accent from the brand red. The old
+   brown-grey wash read as a different, older app. */
+:root {
+  --bg: #0b0b0d;
+  --glass-side: rgba(22, 22, 26, 0.82);
+  --glass-content: rgba(24, 24, 29, 0.66);
+  --glass-dark: rgba(18, 18, 22, 0.72);
+  --surface: rgba(255, 255, 255, 0.05);
+  --surface2: rgba(255, 255, 255, 0.09);
+  --line: rgba(255, 255, 255, 0.09);
+  --brand: #fc3c44;
+}
+body { background: #070708; }
+#ambientA { background-image: radial-gradient(1100px 750px at 72% 12%, #26202a, #0b0b0d 72%); }
+#shell { gap: 12px; padding: 12px; }
+#rail, #sidebar, #main { border: 1px solid var(--line); }
+#sidebar { border-radius: 20px; }
+#main { border-radius: 20px; }
+#rail .nav-item.active { background: var(--brand); color: #ffffff; }
+.side-title { font-size: 24px; }
+.side-link:hover, .side-recent:hover { background: var(--surface2); }
+.greeting, .page-title { font-size: 34px; letter-spacing: -0.8px; }
+.section-title { font-size: 22px; margin: 34px 0 14px; }
+.quick-grid { grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 12px; }
+.quick-tile {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 14px; padding: 10px 14px 10px 10px;
+  transition: background-color 0.15s ease, transform 0.15s ease;
+}
+.quick-tile:hover { background: var(--surface2); transform: translateY(-1px); }
+.quick-tile img, .quick-tile .cover { width: 56px; height: 56px; border-radius: 10px; }
+.quick-tile .qt-title { font-size: 15px; }
+.row { border-radius: 12px; }
+.row:hover { background: var(--surface); }
+.row.current { background: var(--surface2); box-shadow: inset 2px 0 0 var(--brand); }
+.row img { width: 52px; height: 52px; border-radius: 10px; }
+.card-art { border-radius: 14px; border: 1px solid var(--line); }
+.chip-btn, .mood-chip { border: 1px solid var(--line); }
+#searchWrap { border: 1px solid var(--line); }
+.heart-btn.liked { color: var(--brand); }

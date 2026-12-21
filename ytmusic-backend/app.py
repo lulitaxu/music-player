@@ -1163,6 +1163,52 @@ def _timed_page_synced(page) -> list[dict] | None:
     return out
 
 
+# --- offline lyrics cache ---------------------------------------------------
+# Lyrics fetched once are kept on disk so a downloaded/offline track
+# still shows them with no network. Keyed by video id (validated
+# shape only, never a client-supplied path), bounded, private dir.
+def _lyrics_cache_dir() -> Path:
+    base = Path(os.environ.get(
+        "XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / "arzxsh"
+    return base / "lyrics-cache"
+
+
+def _lyrics_cache_read(video_id: str):
+    if not _valid_video_id(video_id):
+        return None
+    try:
+        data = json.loads(
+            (_lyrics_cache_dir() / f"{video_id}.json").read_text())
+    except Exception:
+        return None
+    if not isinstance(data, dict) or not (data.get("lyrics")
+                                          or data.get("synced")):
+        return None
+    return {"id": video_id, "lyrics": data.get("lyrics"),
+            "source": None, "synced": data.get("synced")}
+
+
+def _lyrics_cache_write(video_id: str, result: dict) -> None:
+    if not _valid_video_id(video_id):
+        return
+    if not (result.get("lyrics") or result.get("synced")):
+        return
+    try:
+        d = _lyrics_cache_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        tmp = d / f".{video_id}.tmp"
+        tmp.write_text(json.dumps({
+            "lyrics": result.get("lyrics"),
+            "synced": result.get("synced")}))
+        tmp.replace(d / f"{video_id}.json")
+        files = sorted(d.glob("*.json"),
+                       key=lambda f: f.stat().st_mtime, reverse=True)
+        for old in files[500:]:
+            old.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
 @app.get("/lyrics/{video_id}")
 def lyrics(video_id: str):
     """Lyrics via the watch playlist's lyrics page (ytmusicapi),
@@ -1228,10 +1274,17 @@ def lyrics(video_id: str):
         return {"id": video_id, "lyrics": plain, "source": source,
                 "synced": synced}
 
+    offline = _lyrics_cache_read(video_id)
+    if offline is not None:
+        return offline
     try:
-        return cached(f"lyrics:{video_id}", 3600, run)
+        result = cached(f"lyrics:{video_id}", 3600, run)
     except Exception as e:
+        if offline is not None:
+            return offline
         raise HTTPException(502, f"lyrics lookup failed: {e.__class__.__name__}")
+    _lyrics_cache_write(video_id, result)
+    return result
 
 
 # --- local library + offline downloads (Linux web app) ------------------------
@@ -1260,7 +1313,35 @@ _DOWNLOADS_DIR = _MUSIC_DIR / "arzxsh"
 _local_registry: dict[str, Path] = {}
 
 
-_LOCAL_SECRET = secrets.token_bytes(32)
+def _load_local_secret() -> bytes:
+    """Local track ids are HMACs keyed by this secret. It must
+    survive restarts: the web player stores videoId -> local id
+    for offline downloads, and a per-process secret silently
+    invalidated that map on every launch (downloads looked
+    unsaved, offline lyrics unreachable). Persisted 0600 in the
+    private data dir; per-process fallback if unwritable."""
+    try:
+        d = Path(os.environ.get(
+            "XDG_DATA_HOME", str(Path.home() / ".local" / "share"))
+        ) / "arzxsh"
+        d.mkdir(parents=True, exist_ok=True)
+        f = d / "local-id-secret"
+        if f.is_file():
+            raw = f.read_bytes().strip()
+            if len(raw) >= 32:
+                return raw
+        raw = secrets.token_hex(32).encode()
+        fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        try:
+            os.write(fd, raw)
+        finally:
+            os.close(fd)
+        return raw
+    except Exception:
+        return secrets.token_bytes(32)
+
+
+_LOCAL_SECRET = _load_local_secret()
 
 
 def _local_id(path: Path) -> str:
@@ -1326,6 +1407,36 @@ def _folder_cover(path: Path):
     return None
 
 
+def _sidecar_lyrics(path: Path):
+    """Lyrics in a .lrc/.txt file beside the audio file (the
+    standard local-library layout, and what downloads now write
+    next to the audio so offline lyrics survive even when the
+    audio format cannot carry embedded lyrics)."""
+    for ext in (".lrc", ".txt"):
+        cand = path.with_suffix(ext)
+        try:
+            if cand.is_file() and not cand.is_symlink():
+                text = cand.read_text(
+                    encoding="utf-8", errors="replace").strip()
+                if text:
+                    return text[:200_000]
+        except Exception:
+            continue
+    return None
+
+
+def _write_sidecar_lyrics(path: Path, lyrics_text) -> None:
+    if not lyrics_text:
+        return
+    try:
+        cand = path.with_suffix(".lrc")
+        if cand.is_symlink():
+            return
+        cand.write_text(lyrics_text, encoding="utf-8")
+    except Exception:
+        pass
+
+
 def _local_track(path: Path) -> dict:
     tid = _local_id(path)
     title, artist, album = path.stem, "Local file", path.parent.name
@@ -1364,6 +1475,8 @@ def _local_track(path: Path) -> dict:
                 pass
     if not has_art:
         has_art = _folder_cover(path) is not None
+    has_lyrics = _sidecar_lyrics(path) is not None or \
+        _extract_lyrics(path) is not None
     try:
         added_at = path.stat().st_mtime
     except Exception:
@@ -1377,6 +1490,7 @@ def _local_track(path: Path) -> dict:
         "album": album,
         "duration_s": duration,
         "artwork": f"/local/art/{tid}" if has_art else None,
+        "has_lyrics": has_lyrics,
         "is_explicit": False,
         "added_at": added_at,
     }
@@ -1568,7 +1682,7 @@ def local_lyrics(track_id: str):
     path = _registry_lookup(track_id)
     if path is None:
         raise HTTPException(404, "local track not found")
-    text = _extract_lyrics(path)
+    text = _sidecar_lyrics(path) or _extract_lyrics(path)
     if not text:
         return {"id": track_id, "lyrics": None, "source": None,
                 "synced": None}
@@ -1586,7 +1700,8 @@ def heal_local(track_id: str):
         raise HTTPException(404, "local track not found")
     track = _local_track(path)
     need_art = not track.get("artwork")
-    need_lyrics = _extract_lyrics(path) is None
+    need_lyrics = (_sidecar_lyrics(path) is None
+                   and _extract_lyrics(path) is None)
     if not need_art and not need_lyrics:
         return {"ok": True, "changed": False, "track": track}
     query = f"{track.get('title') or ''} {track.get('artist') or ''}".strip()
@@ -1614,6 +1729,7 @@ def heal_local(track_id: str):
     if art is None and not lyrics_text:
         return {"ok": False, "changed": False, "track": track}
     _embed_art_lyrics(path, lyrics_text, art)
+    _write_sidecar_lyrics(path, lyrics_text)
     _cache_pop("local:scan")
     return {"ok": True, "changed": True, "track": _local_track(path)}
 
@@ -1779,6 +1895,7 @@ def _download_extras(path: Path, video_id: str, thumb_url: str = "") -> None:
     art = _fetch_art_bytes(
         thumb_url or f"https://i.ytimg.com/vi/{video_id}/maxresdefault.jpg")
     _embed_art_lyrics(path, lyrics_text, art)
+    _write_sidecar_lyrics(path, lyrics_text)
 
 
 @app.post("/download/{video_id}")
