@@ -351,6 +351,7 @@ img[src=""] { opacity: 0; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 
 .settings-panel { max-width: 720px; }
+#presencePanel { border: 1px solid rgba(255,255,255,0.12); border-radius: 18px; padding: 4px 18px; margin: 14px 0 18px; background: rgba(255,255,255,0.035); }
 .setting-row {
   display: flex; align-items: center; justify-content: space-between; gap: 28px;
   padding: 17px 2px;

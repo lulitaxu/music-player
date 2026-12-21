@@ -2074,79 +2074,11 @@ function renderSettings() {
         <button class="chip-btn" id="aiKeyRemove">Remove</button>
       </div>
     </div>
-    <div class="settings-panel">
+    <div class="settings-panel" id="presencePanel">
       <div class="setting-row">
         <div>
-          <div class="setting-name">Crossfade</div>
-          <div class="setting-desc">Auto mix between songs. Playlists can override it per pair with their own Mix.</div>
-        </div>
-        <span class="setting-range"><input id="settingCrossfade" type="range" min="0" max="12" step="1"> <span id="crossfadeVal"></span></span>
-      </div>
-      <div class="setting-row">
-        <div>
-          <div class="setting-name">Theme</div>
-          <div class="setting-desc">The base look of the whole app. Accent colors apply on top.</div>
-        </div>
-        <select id="settingTheme" aria-label="Theme">
-          <option value="midnight">Midnight</option>
-          <option value="graphite">Graphite</option>
-          <option value="espresso">Espresso</option>
-          <option value="forest">Forest</option>
-        </select>
-      </div>
-      <div class="setting-row">
-        <div>
-          <div class="setting-name">Accent</div>
-          <div class="setting-desc">Artwork colors Now Playing. Red or a custom color applies everywhere.</div>
-        </div>
-        <select id="settingAccentMode" aria-label="Accent mode">
-          <option value="artwork">Artwork</option>
-          <option value="red">arzxsh Red</option>
-          <option value="custom">Custom</option>
-        </select>
-      </div>
-      <div class="setting-row ${settings.accentMode === "custom" ? "" : "hidden"}" id="customAccentRow">
-        <div>
-          <div class="setting-name">Custom accent</div>
-          <div class="setting-desc">Used for the interface and Now Playing.</div>
-        </div>
-        <input id="settingCustomAccent" type="color" value="${esc(settings.customAccent)}" aria-label="Custom accent color">
-      </div>
-      <div class="setting-row">
-        <div>
-          <div class="setting-name">Visualizer</div>
-          <div class="setting-desc">Choose the live audio display in the player and Now Playing.</div>
-        </div>
-        <select id="settingVizStyle" aria-label="Visualizer style">
-          <option value="bars">Bars</option>
-          <option value="wave">Wave</option>
-          <option value="off">Off</option>
-        </select>
-      </div>
-      <div class="setting-row">
-        <div>
-          <div class="setting-name">Motion</div>
-          <div class="setting-desc">Reduced motion removes travel, stagger, karaoke fill and lyric glide.</div>
-        </div>
-        <select id="settingMotion" aria-label="Motion">
-          <option value="full">Full</option>
-          <option value="reduced">Reduced</option>
-        </select>
-      </div>
-      <div class="setting-row">
-        <div>
-          <div class="setting-name">Animated artwork</div>
-          <div class="setting-desc">The Now Playing cover slowly drifts and zooms while a song plays, Apple Music style.</div>
-        </div>
-        <select id="settingAnimatedArt" aria-label="Animated artwork">
-          <option value="on">On</option>
-          <option value="off">Off</option>
-        </select>
-      </div>
-      <div class="setting-row">
-        <div>
-          <div class="setting-name">Listening presence</div>
-          <div class="setting-desc">Send the current song to your own presence bridge on this machine or your network, so it can show what you are listening to. Off by default. The bridge address and token stay on this machine and are never synced.</div>
+          <div class="setting-name">Instagram &amp; Discord presence</div>
+          <div class="setting-desc">Show the current song on Discord and as an Instagram Note through your own presence bridge on this machine or your network. Off by default. The bridge address and token stay on this machine and are never synced.</div>
           <div class="setting-desc" id="presenceStatus"></div>
         </div>
         <select id="settingPresence" aria-label="Listening presence">
@@ -2224,6 +2156,76 @@ function renderSettings() {
           <div class="setting-desc">Clears what is showing now and shares nothing for an hour.</div>
         </div>
         <button class="chip-btn" id="presenceHideHour">Hide</button>
+      </div>
+    </div>
+    <div class="settings-panel">
+      <div class="setting-row">
+        <div>
+          <div class="setting-name">Crossfade</div>
+          <div class="setting-desc">Auto mix between songs. Playlists can override it per pair with their own Mix.</div>
+        </div>
+        <span class="setting-range"><input id="settingCrossfade" type="range" min="0" max="12" step="1"> <span id="crossfadeVal"></span></span>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="setting-name">Theme</div>
+          <div class="setting-desc">The base look of the whole app. Accent colors apply on top.</div>
+        </div>
+        <select id="settingTheme" aria-label="Theme">
+          <option value="midnight">Midnight</option>
+          <option value="graphite">Graphite</option>
+          <option value="espresso">Espresso</option>
+          <option value="forest">Forest</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="setting-name">Accent</div>
+          <div class="setting-desc">Artwork colors Now Playing. Red or a custom color applies everywhere.</div>
+        </div>
+        <select id="settingAccentMode" aria-label="Accent mode">
+          <option value="artwork">Artwork</option>
+          <option value="red">arzxsh Red</option>
+          <option value="custom">Custom</option>
+        </select>
+      </div>
+      <div class="setting-row ${settings.accentMode === "custom" ? "" : "hidden"}" id="customAccentRow">
+        <div>
+          <div class="setting-name">Custom accent</div>
+          <div class="setting-desc">Used for the interface and Now Playing.</div>
+        </div>
+        <input id="settingCustomAccent" type="color" value="${esc(settings.customAccent)}" aria-label="Custom accent color">
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="setting-name">Visualizer</div>
+          <div class="setting-desc">Choose the live audio display in the player and Now Playing.</div>
+        </div>
+        <select id="settingVizStyle" aria-label="Visualizer style">
+          <option value="bars">Bars</option>
+          <option value="wave">Wave</option>
+          <option value="off">Off</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="setting-name">Motion</div>
+          <div class="setting-desc">Reduced motion removes travel, stagger, karaoke fill and lyric glide.</div>
+        </div>
+        <select id="settingMotion" aria-label="Motion">
+          <option value="full">Full</option>
+          <option value="reduced">Reduced</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="setting-name">Animated artwork</div>
+          <div class="setting-desc">The Now Playing cover slowly drifts and zooms while a song plays, Apple Music style.</div>
+        </div>
+        <select id="settingAnimatedArt" aria-label="Animated artwork">
+          <option value="on">On</option>
+          <option value="off">Off</option>
+        </select>
       </div>
       <div class="setting-row">
         <div>
@@ -2342,7 +2344,7 @@ function renderSettings() {
       presenceStatus.style.color = "#1db954";
     } catch {
       if (seq !== presenceStatusSeq || !document.body.contains(presenceStatus)) return;
-      presenceStatus.textContent = "○ Bridge not running. On your laptop, run presence/scripts/install-autostart.sh once and it will start itself on every login.";
+      presenceStatus.textContent = "○ Bridge not running. On your laptop, run ./presence/scripts/install-autostart.sh from your music-player folder once and it will start itself on every login.";
       presenceStatus.style.color = "#fc3c44";
     }
   };
