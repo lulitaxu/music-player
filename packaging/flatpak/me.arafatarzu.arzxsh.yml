@@ -1,6 +1,6 @@
 id: me.arafatarzu.arzxsh
 runtime: org.gnome.Platform
-runtime-version: '47'
+runtime-version: '50'
 sdk: org.gnome.Sdk
 command: arzxsh
 finish-args:
