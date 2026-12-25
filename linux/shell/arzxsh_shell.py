@@ -271,9 +271,17 @@ class App(Gtk.Application):
         settings.set_property("media-playback-requires-user-gesture", False)
         # ON_DEMAND, not ALWAYS: forcing compositing on weak or
         # broken GL (4GB laptops) made scrolling crawl; WebKit
-        # still accelerates where it actually helps.
-        settings.set_property("hardware-acceleration-policy",
-                              WebKit.HardwareAccelerationPolicy.ON_DEMAND)
+        # still accelerates where it actually helps. WebKitGTK 6
+        # (GNOME 50 runtime) removed ON_DEMAND, leaving only
+        # ALWAYS/NEVER, so fall back to the runtime default
+        # instead of crashing before the window ever appears.
+        policy = getattr(WebKit.HardwareAccelerationPolicy,
+                         "ON_DEMAND", None)
+        if policy is not None:
+            settings.set_property("hardware-acceleration-policy", policy)
+        else:
+            log("ON_DEMAND acceleration policy unavailable, "
+                "leaving WebKit default")
         settings.set_property("enable-page-cache", False)
         self.view.load_html(SPLASH)
         win.set_child(self.view)

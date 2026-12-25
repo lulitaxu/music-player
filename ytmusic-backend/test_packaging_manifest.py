@@ -42,3 +42,10 @@ def test_packaging_installs_every_backend_module():
         text = manifest.read_text()
         missing = sorted(f for f in required if f not in text)
         assert not missing, f"{manifest.name} does not install: {missing}"
+
+
+def test_shell_acceleration_policy_has_webkit6_fallback():
+    shell = (ROOT / "linux" / "shell" / "arzxsh_shell.py").read_text()
+    assert "HardwareAccelerationPolicy.ON_DEMAND" not in shell
+    assert 'getattr(WebKit.HardwareAccelerationPolicy,' in shell
+    assert '"ON_DEMAND", None)' in shell
