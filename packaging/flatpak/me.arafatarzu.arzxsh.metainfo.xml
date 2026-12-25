@@ -57,6 +57,9 @@
     <content_attribute id="social-contacts">none</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.6.51" date="2026-12-26">
+      <description><p>Fix silent no-window launch for real: the shell is no longer single-instance, so one hung or hidden process cannot swallow every later launch and exit silently. The wrapper and shell now log from the first line to shell.log, with startup milestones and a stuck-startup traceback dump.</p></description>
+    </release>
     <release version="0.6.50" date="2026-12-26">
       <description><p>Fix silent no-window startup: re-present existing window, free-port fallback when a stale backend holds 8077, shell crash log.</p></description>
     </release>

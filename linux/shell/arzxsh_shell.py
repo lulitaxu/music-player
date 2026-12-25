@@ -1,3 +1,5 @@
+import datetime
+import faulthandler
 import hashlib
 import hmac
 import json
@@ -10,6 +12,50 @@ import sys
 import urllib.request
 from pathlib import Path
 
+
+def _log_path() -> Path:
+    root = Path(os.environ.get("XDG_DATA_HOME",
+                               Path.home() / ".local" / "share"))
+    return root / "arzxsh" / "shell.log"
+
+
+def log(msg: str) -> None:
+    # First-line logging: shell.log must exist and show how far
+    # startup got even when Gtk/WebKit import or activation
+    # fails, hangs, or the process exits without a window.
+    line = (f"{datetime.datetime.now().astimezone().isoformat()} "
+            f"shell pid={os.getpid()} {msg}")
+    print(line, file=sys.stderr, flush=True)
+    try:
+        path = _log_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+log("start argv=" + repr(sys.argv))
+try:
+    _fault_log = open(_log_path(), "a")
+    faulthandler.enable(file=_fault_log)
+    # If activation/window never happens, dump where we are
+    # stuck instead of hanging silently forever.
+    faulthandler.dump_traceback_later(25, repeat=False,
+                                      file=_fault_log)
+except OSError:
+    _fault_log = None
+
 os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
 os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
 
@@ -18,6 +64,8 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("WebKit", "6.0")
 from gi.repository import Gio, GLib, Gtk, WebKit
+
+log("gtk/webkit imports ok")
 
 APP_ID = "me.arafatarzu.arzxsh"
 PORT = 8077
@@ -142,8 +190,15 @@ def pick_port() -> int:
 
 class App(Gtk.Application):
     def __init__(self):
+        # NON_UNIQUE on purpose: with single-instance, one hung
+        # or hidden primary process swallows every later launch
+        # (activate forwarded, second process exits 0 silently,
+        # no window, no log) and the app looks dead until the
+        # primary is killed. Each launch now owns its window;
+        # a healthy existing backend is reused via healthy(),
+        # and pick_port() avoids bind clashes otherwise.
         super().__init__(application_id=APP_ID,
-                         flags=Gio.ApplicationFlags.FLAGS_NONE)
+                         flags=Gio.ApplicationFlags.NON_UNIQUE)
         self.backend_proc = None
         self.view = None
         self.win = None
@@ -192,10 +247,7 @@ class App(Gtk.Application):
         return GLib.SOURCE_CONTINUE
 
     def do_activate(self):
-        # Single-instance forwarding: a second `flatpak run`
-        # exits silently and only calls this on the first
-        # process. Re-present the existing window instead of
-        # stacking a new one (or leaving a hidden window lost).
+        log("activate")
         if self.win is not None:
             self.win.present()
             return
@@ -226,19 +278,26 @@ class App(Gtk.Application):
         self.view.load_html(SPLASH)
         win.set_child(self.view)
         win.present()
+        log("window presented")
+        faulthandler.cancel_dump_traceback_later()
         if healthy():
+            log(f"reusing healthy backend at {BASE}")
             self.view.load_uri(BASE + "/")
             return
         pick_port()
+        log(f"starting backend on port {PORT}")
         self.start_backend()
+        log(f"backend pid={self.backend_proc.pid}")
         GLib.timeout_add(400, self.poll_backend)
 
     def _on_close(self, _win):
+        log("close-request, quitting")
         self.win = None
         self.quit()
         return False
 
     def do_shutdown(self):
+        log("shutdown")
         if self.backend_proc is not None:
             self.backend_proc.terminate()
             try:
@@ -250,7 +309,9 @@ class App(Gtk.Application):
 
 if __name__ == "__main__":
     try:
-        sys.exit(App().run(sys.argv))
+        code = App().run(sys.argv)
+        log(f"run returned code={code}")
+        sys.exit(code)
     except Exception:
         traceback.print_exc()
         try:
