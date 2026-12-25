@@ -2605,7 +2605,7 @@ if _WEB_APP_DIR.is_dir():
     class _NoCacheStaticFiles(StaticFiles):
         async def get_response(self, path, scope):
             response = await super().get_response(path, scope)
-            response.headers["Cache-Control"] = "no-cache"
+            response.headers["Cache-Control"] = "no-store"
             return response
 
     app.mount("/", _NoCacheStaticFiles(directory=_WEB_APP_DIR, html=True), name="webapp")

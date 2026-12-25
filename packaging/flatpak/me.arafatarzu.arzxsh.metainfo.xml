@@ -57,6 +57,11 @@
     <content_attribute id="social-contacts">none</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.6.48" date="2026-12-25">
+      <description>
+        <p>Desktop update fix: the 0.6.47 packaging commits never bumped the release version, so a fresh local build still reported 0.6.46 and looked like the old app. The version now matches the build, the player page and its assets are served no-store with the WebKit page cache off so an update can never render the previous UI from cache, and the sidebar footer shows the running version.</p>
+      </description>
+    </release>
     <release version="0.6.46" date="2026-12-22">
       <description>
         <p>Desktop presence settings are back in plain sight: Instagram and Discord bridge controls now sit in their own titled panel near the top of Settings instead of buried among playback options, with the bridge status, address, token, audience and privacy controls together.</p>

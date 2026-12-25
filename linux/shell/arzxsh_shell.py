@@ -174,7 +174,7 @@ class App(Gtk.Application):
         win.set_default_size(1120, 720)
         win.set_size_request(860, 540)
         context = WebKit.WebContext.get_default()
-        context.set_cache_model(WebKit.CacheModel.DOCUMENT_BROWSER)
+        context.set_cache_model(WebKit.CacheModel.DOCUMENT_VIEWER)
         self.view = WebKit.WebView(web_context=context)
         css = user_css()
         if css.strip():
@@ -187,7 +187,7 @@ class App(Gtk.Application):
         settings.set_property("media-playback-requires-user-gesture", False)
         settings.set_property("hardware-acceleration-policy",
                               WebKit.HardwareAccelerationPolicy.ALWAYS)
-        settings.set_property("enable-page-cache", True)
+        settings.set_property("enable-page-cache", False)
         self.view.load_html(SPLASH)
         win.set_child(self.view)
         win.present()
