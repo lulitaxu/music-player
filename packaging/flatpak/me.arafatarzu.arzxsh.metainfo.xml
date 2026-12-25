@@ -57,6 +57,9 @@
     <content_attribute id="social-contacts">none</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.6.50" date="2026-12-26">
+      <description><p>Fix silent no-window startup: re-present existing window, free-port fallback when a stale backend holds 8077, shell crash log.</p></description>
+    </release>
     <release version="0.6.49" date="2026-12-25">
       <description>
         <p>Desktop performance pass: measured scrolling at about 6fps with the backdrop glass on software compositing versus about 59fps without, so low-power mode now removes every blur surface and the hidden full-screen ambient layers, images load lazily at card size, the seek and lyrics painters stop redrawing at 60fps, home charts patch in place instead of rebuilding the page, lyrics providers race in parallel instead of one after another, artwork fetches reuse connections, and the shell stops forcing GPU compositing on weak graphics.</p>

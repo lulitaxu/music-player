@@ -3,6 +3,8 @@ import hmac
 import json
 import os
 import secrets
+import socket
+import traceback
 import subprocess
 import sys
 import urllib.request
@@ -118,12 +120,33 @@ def healthy() -> bool:
     return hmac.compare_digest(str(data.get("proof") or ""), expected)
 
 
+def pick_port() -> int:
+    # A stale backend from a crashed shell can hold 8077 with a
+    # token this launch cannot prove; healthy() then fails and a
+    # fresh uvicorn dies on bind, leaving no usable window.
+    # Fall back to a free ephemeral port instead of dying.
+    global PORT, BASE
+    for candidate in (8077, 0):
+        sock = socket.socket()
+        try:
+            sock.bind(("127.0.0.1", candidate))
+            PORT = sock.getsockname()[1]
+            BASE = f"http://127.0.0.1:{PORT}"
+            return PORT
+        except OSError:
+            continue
+        finally:
+            sock.close()
+    return PORT
+
+
 class App(Gtk.Application):
     def __init__(self):
         super().__init__(application_id=APP_ID,
                          flags=Gio.ApplicationFlags.FLAGS_NONE)
         self.backend_proc = None
         self.view = None
+        self.win = None
         self.polls = 0
 
     def start_backend(self):
@@ -169,7 +192,16 @@ class App(Gtk.Application):
         return GLib.SOURCE_CONTINUE
 
     def do_activate(self):
+        # Single-instance forwarding: a second `flatpak run`
+        # exits silently and only calls this on the first
+        # process. Re-present the existing window instead of
+        # stacking a new one (or leaving a hidden window lost).
+        if self.win is not None:
+            self.win.present()
+            return
         win = Gtk.ApplicationWindow(application=self)
+        self.win = win
+        win.connect("close-request", self._on_close)
         win.set_title("arzxsh")
         win.set_default_size(1120, 720)
         win.set_size_request(860, 540)
@@ -197,8 +229,14 @@ class App(Gtk.Application):
         if healthy():
             self.view.load_uri(BASE + "/")
             return
+        pick_port()
         self.start_backend()
         GLib.timeout_add(400, self.poll_backend)
+
+    def _on_close(self, _win):
+        self.win = None
+        self.quit()
+        return False
 
     def do_shutdown(self):
         if self.backend_proc is not None:
@@ -211,4 +249,13 @@ class App(Gtk.Application):
 
 
 if __name__ == "__main__":
-    sys.exit(App().run(sys.argv))
+    try:
+        sys.exit(App().run(sys.argv))
+    except Exception:
+        traceback.print_exc()
+        try:
+            with open(data_dir() / "shell.log", "a") as f:
+                traceback.print_exc(file=f)
+        except OSError:
+            pass
+        sys.exit(1)
