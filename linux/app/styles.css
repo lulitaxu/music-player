@@ -876,3 +876,24 @@ body { background: #070708; }
 .chip-btn, .mood-chip { border: 1px solid var(--line); }
 #searchWrap { border: 1px solid var(--line); }
 .heart-btn.liked { color: var(--brand); }
+
+/* 0.6.49 performance: measured scroll at ~6fps with backdrop glass
+   on software compositing vs ~59fps without. lowfx (WebKitGTK and
+   low-memory/low-core machines) now kills every blur surface, not
+   just the four main panels, and drops the full-screen ambient and
+   gradient layers the opaque panels were hiding anyway. */
+body.lowfx * {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+body.lowfx .ambient-layer, body.lowfx::before { display: none; }
+body.lowfx #rail, body.lowfx #sidebar, body.lowfx #main,
+body.lowfx #sidePanel, body.lowfx #player {
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+body.lowfx .sync-line { filter: none !important; }
+.row, .card, .quick-tile {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 68px;
+}
+.card { contain-intrinsic-size: auto 210px; }

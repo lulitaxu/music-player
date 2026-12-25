@@ -1225,26 +1225,31 @@ def lyrics(video_id: str):
         browse_id = watch.get("lyrics")
         title, artist, duration = _watch_track_meta(watch)
 
+        # Providers run concurrently (worst case was the sum of six
+        # 6-8s timeouts); priority order still decides the winner.
+        from concurrent.futures import ThreadPoolExecutor
+        providers = ((_lrclib_lookup, "LRCLIB"),
+                     (_lrclib_search_lookup, "LRCLIB"),
+                     (_netease_lookup, "NetEase"),
+                     (_qq_lookup, "QQ Music"),
+                     (_kugou_lookup, "Kugou"),
+                     (_lyrics_ovh_lookup, "lyrics.ovh"))
+        def _ask(fn):
+            try:
+                return fn(title, artist, duration)
+            except Exception:
+                return None
+        with ThreadPoolExecutor(max_workers=len(providers)) as pool:
+            hits = list(pool.map(_ask, [fn for fn, _ in providers]))
         synced_hit, synced_source = None, None
         plain_hit, plain_source = None, None
-        for fn, name in ((_lrclib_lookup, "LRCLIB"),
-                         (_lrclib_search_lookup, "LRCLIB"),
-                         (_netease_lookup, "NetEase"),
-                         (_qq_lookup, "QQ Music"),
-                         (_kugou_lookup, "Kugou"),
-                         (_lyrics_ovh_lookup, "lyrics.ovh")):
-            try:
-                hit = fn(title, artist, duration)
-            except Exception:
-                hit = None
+        for hit, (_, name) in zip(hits, providers):
             if not hit:
                 continue
             if hit.get("synced") and synced_hit is None:
                 synced_hit, synced_source = hit["synced"], name
             if hit.get("plain") and plain_hit is None:
                 plain_hit, plain_source = hit["plain"], name
-            if synced_hit is not None:
-                break
 
         if synced_hit is not None:
             plain = plain_hit
@@ -1761,6 +1766,11 @@ def _art_url_allowed(url: str) -> bool:
         or host.endswith(".googleusercontent.com")
 
 
+_art_session = requests.Session()
+_art_session.mount("https://", requests.adapters.HTTPAdapter(
+    pool_connections=4, pool_maxsize=16))
+
+
 def _fetch_art_bytes(url: str, max_bytes: int = _ART_MAX_BYTES):
     if not url or not _art_url_allowed(url):
         return None
@@ -1768,7 +1778,7 @@ def _fetch_art_bytes(url: str, max_bytes: int = _ART_MAX_BYTES):
         data = None
         current = url
         for _ in range(4):
-            with requests.get(current, headers={"User-Agent": _LRCLIB_UA},
+            with _art_session.get(current, headers={"User-Agent": _LRCLIB_UA},
                               timeout=8, stream=True,
                               allow_redirects=False) as r:
                 if r.status_code in (301, 302, 303, 307, 308):
@@ -2605,7 +2615,14 @@ if _WEB_APP_DIR.is_dir():
     class _NoCacheStaticFiles(StaticFiles):
         async def get_response(self, path, scope):
             response = await super().get_response(path, scope)
-            response.headers["Cache-Control"] = "no-store"
+            query = scope.get("query_string", b"").decode("latin-1")
+            if "v=" in query and path.rsplit(".", 1)[-1] in ("js", "css"):
+                # index.html pins ?v=N per release, so these bytes
+                # never change under one URL.
+                response.headers["Cache-Control"] = \
+                    "public, max-age=31536000, immutable"
+            else:
+                response.headers["Cache-Control"] = "no-store"
             return response
 
     app.mount("/", _NoCacheStaticFiles(directory=_WEB_APP_DIR, html=True), name="webapp")

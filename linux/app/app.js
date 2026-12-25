@@ -35,7 +35,7 @@ function artAt(url, px) {
   return `/art?u=${encodeURIComponent(sized)}`;
 }
 const artSmall = (url) => artAt(url, 226);
-const artMed = (url) => artAt(url, 540);
+const artMed = (url) => artAt(url, 384);
 function fmt(sec) {
   if (!isFinite(sec) || sec == null) return "0:00";
   sec = Math.max(0, Math.round(sec));
@@ -140,7 +140,9 @@ const settings = {
   name: typeof storedSettings.name === "string" ? storedSettings.name.slice(0, 40) : "",
   animatedArt: storedSettings.animatedArt !== false,
 };
-if (/AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Edg|OPR/.test(navigator.userAgent)) {
+if ((/AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Edg|OPR/.test(navigator.userAgent)) ||
+    (navigator.hardwareConcurrency || 8) <= 4 ||
+    (navigator.deviceMemory || 8) <= 4) {
   document.body.classList.add("lowfx");
 }
 const PRESENCE_KEY = "arzxsh-presence";
@@ -995,7 +997,7 @@ function rowHtml(track, i, opts = {}) {
   const cur = player.current && player.current.id === track.id;
   return `<div class="row ${cur ? "current" : ""} ${cur && player.playing ? "playing" : ""}" data-play="${esc(track.id)}" data-ctx="${opts.ctx || ""}" role="button" tabindex="0">
     ${opts.rank ? `<span class="rank">${i + 1}</span>` : ""}
-    <img src="${esc(artSmall(track.artwork))}" alt="" loading="lazy">
+    <img loading="lazy" decoding="async" src="${esc(artSmall(track.artwork))}" alt="">
     <span class="row-main">
       <span class="row-title">${esc(track.title)} ${track.is_explicit ? '<span class="badge-x">E</span>' : ""}<span class="eq"><i></i><i></i><i></i></span></span>
       <span class="row-sub">${esc(track.artist)}${track.album ? " · " + esc(track.album) : ""}</span>
@@ -1008,18 +1010,18 @@ function rowHtml(track, i, opts = {}) {
 function cardHtml(item, kind) {
   if (kind === "artist") {
     return `<button class="card round" data-artist="${esc(item.id)}">
-      <span class="card-art"><img src="${esc(artMed(item.artwork))}" alt=""><span class="card-play" data-quickplay-artist="${esc(item.id)}">▶</span></span>
+      <span class="card-art"><img loading="lazy" decoding="async" src="${esc(artMed(item.artwork))}" alt=""><span class="card-play" data-quickplay-artist="${esc(item.id)}">▶</span></span>
       <div class="card-title">${esc(item.name)}</div>
       <div class="card-sub">Artist</div></button>`;
   }
   return `<button class="card" data-album="${esc(item.id)}">
-    <span class="card-art"><img src="${esc(artMed(item.artwork))}" alt=""><span class="card-play" data-quickplay-album="${esc(item.id)}">▶</span></span>
+    <span class="card-art"><img loading="lazy" decoding="async" src="${esc(artMed(item.artwork))}" alt=""><span class="card-play" data-quickplay-album="${esc(item.id)}">▶</span></span>
     <div class="card-title">${esc(item.title)}</div>
     <div class="card-sub">${esc(item.artist || "")}${item.year ? " · " + esc(item.year) : ""}</div></button>`;
 }
 function songCardHtml(track, ctx) {
   return `<button class="card" data-play="${esc(track.id)}" data-ctx="${ctx}">
-    <span class="card-art"><img src="${esc(artMed(track.artwork))}" alt=""><span class="card-play">▶</span></span>
+    <span class="card-art"><img loading="lazy" decoding="async" src="${esc(artMed(track.artwork))}" alt=""><span class="card-play">▶</span></span>
     <div class="card-title">${esc(track.title)}</div>
     <div class="card-sub">Song · ${esc(track.artist)}</div></button>`;
 }
@@ -1255,12 +1257,13 @@ async function renderHome() {
     ${recentPlays.length ? `<div class="section-title">Jump back in</div>
       <div class="quick-grid">${recentPlays.slice(0, 6).map((t) => `
         <button class="quick-tile" data-play="${esc(t.id)}" data-ctx="recent">
-          <img src="${esc(artSmall(t.artwork))}" alt="">
+          <img loading="lazy" decoding="async" src="${esc(artSmall(t.artwork))}" alt="">
           <span><div class="qt-title">${esc(t.title)}</div><div class="qt-sub">${esc(t.artist)}</div></span>
         </button>`).join("")}</div>` : ""}
     ${heavyRotationHtml()}
-    <div class="section-title">Trending now</div>${skeletons(6)}
-    <div class="section-title">Top artists</div>${skeletons(1, 190)}`;
+    <div id="homeSuggested"></div>
+    <div id="homeCharts"><div class="section-title">Trending now</div>${skeletons(6)}
+    <div class="section-title">Top artists</div>${skeletons(1, 190)}</div>`;
   wireMoodChips();
   register(recentPlays, "recent");
   try {
@@ -1268,21 +1271,12 @@ async function renderHome() {
     if (routes[routeIdx].type !== "home") return;
     register(charts.songs, "charts");
     register(charts.artists.map((a) => ({ id: a.id })), null);
-    view.innerHTML = `<div class="greeting">${g}</div><div class="greeting-sub">${sub}</div>
-      ${moodChipsHtml()}
-      ${recentPlays.length ? `<div class="section-title">Jump back in</div>
-        <div class="quick-grid">${recentPlays.slice(0, 6).map((t) => `
-          <button class="quick-tile" data-play="${esc(t.id)}" data-ctx="recent">
-            <img src="${esc(artSmall(t.artwork))}" alt="">
-            <span><div class="qt-title">${esc(t.title)}</div><div class="qt-sub">${esc(t.artist)}</div></span>
-          </button>`).join("")}</div>` : ""}
-      ${heavyRotationHtml()}
-      <div id="homeSuggested"></div>
-      <div class="section-title">Trending now</div>
+    const chartsBox = $("#homeCharts");
+    if (!chartsBox) return;
+    chartsBox.innerHTML = `<div class="section-title">Trending now</div>
       ${charts.songs.slice(0, 15).map((t, i) => rowHtml(t, i, { rank: true, ctx: "charts" })).join("")}
       <div class="section-title">Top artists</div>
       <div class="rail">${charts.artists.map((a) => cardHtml(a, "artist")).join("")}</div>`;
-    wireMoodChips();
     charts.artists.forEach((a) => trackReg.set(a.id, a));
     const seeds = recSeeds(3);
     if (seeds.length) rankedRadio(seeds, recentPlays.slice(0, 6), 15).then((suggested) => {
@@ -1300,7 +1294,7 @@ async function renderHome() {
       ${recentPlays.length ? `<div class="section-title">Jump back in</div>
         <div class="quick-grid">${recentPlays.slice(0, 6).map((t) => `
           <button class="quick-tile" data-play="${esc(t.id)}" data-ctx="recent">
-            <img src="${esc(artSmall(t.artwork))}" alt="">
+            <img loading="lazy" decoding="async" src="${esc(artSmall(t.artwork))}" alt="">
             <span><div class="qt-title">${esc(t.title)}</div><div class="qt-sub">${esc(t.artist)}</div></span>
           </button>`).join("")}</div>` : ""}
       ${heavyRotationHtml()}
@@ -1469,7 +1463,7 @@ async function renderArtist(id) {
         ${a.artwork ? `<div class="page-wash" style="background-image:${cssUrl(artSmall(a.artwork))}"></div>` : ""}
         <div class="page-hero-content">
           <div class="page-head round">
-            <img src="${esc(artMed(a.artwork))}" alt="">
+            <img loading="lazy" decoding="async" src="${esc(artMed(a.artwork))}" alt="">
             <div>
               <div class="page-kind">Artist</div>
               <div class="page-name">${esc(a.name || "")}</div>
@@ -1514,7 +1508,7 @@ async function renderAlbum(id) {
         ${a.artwork ? `<div class="page-wash" style="background-image:${cssUrl(artSmall(a.artwork))}"></div>` : ""}
         <div class="page-hero-content">
           <div class="page-head">
-            <img src="${esc(artMed(a.artwork))}" alt="">
+            <img loading="lazy" decoding="async" src="${esc(artMed(a.artwork))}" alt="">
             <div>
               <div class="page-kind">Album</div>
               <div class="page-name">${esc(a.title || "")}</div>
@@ -1656,15 +1650,15 @@ async function renderLocal(fresh = false) {
   }
 }
 function coverHtml(track, glyph = "♪", cls = "", med = false) {
-  if (track && track.artwork) return `<span class="cover ${cls}"><img src="${esc(med ? artMed(track.artwork) : artSmall(track.artwork))}" alt=""></span>`;
+  if (track && track.artwork) return `<span class="cover ${cls}"><img loading="lazy" decoding="async" src="${esc(med ? artMed(track.artwork) : artSmall(track.artwork))}" alt=""></span>`;
   return `<span class="cover cover-fallback ${cls}">${glyph}</span>`;
 }
 function playlistCoverHtml(p, cls = "", med = false) {
-  if (p.cover) return `<span class="cover ${cls}"><img src="${esc(med ? artMed(p.cover) : artSmall(p.cover))}" alt=""></span>`;
+  if (p.cover) return `<span class="cover ${cls}"><img loading="lazy" decoding="async" src="${esc(med ? artMed(p.cover) : artSmall(p.cover))}" alt=""></span>`;
   const arts = [...new Set(p.tracks.map((t) => t.artwork).filter(Boolean))].slice(0, 4);
   const sized = arts.map((a) => (med ? artMed(a) : artSmall(a)));
-  if (sized.length >= 2) return `<span class="cover cover-collage ${cls}">${sized.map((a) => `<img src="${esc(a)}" alt="">`).join("")}</span>`;
-  if (sized.length === 1) return `<span class="cover ${cls}"><img src="${esc(sized[0])}" alt=""></span>`;
+  if (sized.length >= 2) return `<span class="cover cover-collage ${cls}">${sized.map((a) => `<img loading="lazy" decoding="async" src="${esc(a)}" alt="">`).join("")}</span>`;
+  if (sized.length === 1) return `<span class="cover ${cls}"><img loading="lazy" decoding="async" src="${esc(sized[0])}" alt=""></span>`;
   return `<span class="cover cover-fallback ${cls}">♪</span>`;
 }
 function mixSummary(tr) {
@@ -1734,7 +1728,7 @@ function renderPlaylist(id) {
     <div id="coverPicker" class="cover-picker hidden">
       <button class="cover-pick" data-cover="">Auto</button>
       ${[...new Set(tracks.map((t) => t.artwork).filter(Boolean))].slice(0, 8).map((a) =>
-        `<button class="cover-pick" data-cover="${esc(a)}"><img src="${esc(artSmall(a))}" alt=""></button>`).join("")}
+        `<button class="cover-pick" data-cover="${esc(a)}"><img loading="lazy" decoding="async" src="${esc(artSmall(a))}" alt=""></button>`).join("")}
     </div>
     <div class="section-title">Songs</div>
     ${tracks.length ? tracks.map((t, i) => rowHtml(t, i, { rank: true, ctx: "playlistTracks" }) + (plSort === "custom" && i < tracks.length - 1 ? mixBarHtml(p, tracks[i], tracks[i + 1], i) : "")).join("") : `<div class="empty-note">Nothing here yet. Right-click any song and choose Add to Playlist.</div>`}`;
@@ -2422,7 +2416,7 @@ function renderSettings() {
       window.removeEventListener("focus", presenceFocusCheck);
       return;
     }
-    paintPresenceStatus(true);
+    if (!document.hidden) paintPresenceStatus(true);
   }, 5000);
   const presenceFocusCheck = () => {
     if (!document.body.contains(presenceStatus)) {
@@ -2439,7 +2433,7 @@ function renderSideRecent() {
   $("#likedCount").textContent = likes.length ? String(likes.length) : "";
   $("#sideRecent").innerHTML = recentPlays.slice(0, 5).map((t) => `
     <button class="side-recent" data-play="${esc(t.id)}" data-ctx="recentSide">
-      <img src="${esc(artSmall(t.artwork))}" alt=""><span>${esc(t.title)}</span>
+      <img loading="lazy" decoding="async" src="${esc(artSmall(t.artwork))}" alt=""><span>${esc(t.title)}</span>
     </button>`).join("");
   register(recentPlays, "recentSide");
   $("#sideRecent").querySelectorAll("[data-play]").forEach((b) =>
@@ -3283,7 +3277,7 @@ $("#npQueueBtn").onclick = () => {
 function renderQueue() {
   const html = player.queue.map((t, i) => `
     <button class="queue-row ${player.current && t.id === player.current.id ? "current" : ""}" data-qid="${esc(t.id)}" data-qidx="${i}">
-      <img src="${esc(artSmall(t.artwork))}" alt="">
+      <img loading="lazy" decoding="async" src="${esc(artSmall(t.artwork))}" alt="">
       <span class="q-main"><div class="q-title">${esc(t.title)}</div><div class="q-sub">${esc(t.artist)}${t.reason ? " · " + esc(t.reason) : ""}</div></span>
       ${t._smart ? `<span class="q-smart">Smart pick</span>` : ""}
       <span class="row-dur">${fmt(t.duration_s)}</span>
@@ -4064,7 +4058,7 @@ function drawVisualizers(dt, ts) {
     ctx.globalAlpha = 1;
   });
 }
-const frameState = { id: 0, running: false, lastTs: 0, until: 0 };
+const frameState = { id: 0, running: false, lastTs: 0, until: 0, lastSeekTs: 0 };
 function wakeMotionLoop(ms = 0) {
   if (ms) frameState.until = Math.max(frameState.until, performance.now() + ms);
   if (frameState.running || document.hidden || !player.current) return;
@@ -4077,6 +4071,11 @@ function stopMotionLoop() {
   frameState.running = false;
   frameState.lastTs = 0;
 }
+function lyricsVisible() {
+  if (!$("#nowPlaying").classList.contains("hidden")) return true;
+  const card = $("#lyricsCard");
+  return !!card && !card.classList.contains("hidden");
+}
 function motionFrame(ts) {
   frameState.id = 0;
   frameState.running = false;
@@ -4088,8 +4087,11 @@ function motionFrame(ts) {
   const dur = el.duration || 0;
   let alive = player.playing || scrubbing;
   try {
-    if (dur) syncSeek(now, dur);
-    if (syncState.lines.length) updateLyricsSync(now);
+    if (dur && (scrubbing || ts - frameState.lastSeekTs >= 33)) {
+      frameState.lastSeekTs = ts;
+      syncSeek(now, dur);
+    }
+    if (syncState.lines.length && lyricsVisible()) updateLyricsSync(now);
     drawVisualizers(dt, ts);
     alive = alive || ts < frameState.until || visualizerHasEnergy();
   } catch (err) {

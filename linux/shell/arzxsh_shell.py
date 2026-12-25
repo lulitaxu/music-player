@@ -185,8 +185,11 @@ class App(Gtk.Application):
             self.view.get_user_content_manager().add_script(script)
         settings = self.view.get_settings()
         settings.set_property("media-playback-requires-user-gesture", False)
+        # ON_DEMAND, not ALWAYS: forcing compositing on weak or
+        # broken GL (4GB laptops) made scrolling crawl; WebKit
+        # still accelerates where it actually helps.
         settings.set_property("hardware-acceleration-policy",
-                              WebKit.HardwareAccelerationPolicy.ALWAYS)
+                              WebKit.HardwareAccelerationPolicy.ON_DEMAND)
         settings.set_property("enable-page-cache", False)
         self.view.load_html(SPLASH)
         win.set_child(self.view)

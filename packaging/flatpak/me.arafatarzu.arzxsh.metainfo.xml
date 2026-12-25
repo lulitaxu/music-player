@@ -57,6 +57,11 @@
     <content_attribute id="social-contacts">none</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.6.49" date="2026-12-25">
+      <description>
+        <p>Desktop performance pass: measured scrolling at about 6fps with the backdrop glass on software compositing versus about 59fps without, so low-power mode now removes every blur surface and the hidden full-screen ambient layers, images load lazily at card size, the seek and lyrics painters stop redrawing at 60fps, home charts patch in place instead of rebuilding the page, lyrics providers race in parallel instead of one after another, artwork fetches reuse connections, and the shell stops forcing GPU compositing on weak graphics.</p>
+      </description>
+    </release>
     <release version="0.6.48" date="2026-12-25">
       <description>
         <p>Desktop update fix: the 0.6.47 packaging commits never bumped the release version, so a fresh local build still reported 0.6.46 and looked like the old app. The version now matches the build, the player page and its assets are served no-store with the WebKit page cache off so an update can never render the previous UI from cache, and the sidebar footer shows the running version.</p>
